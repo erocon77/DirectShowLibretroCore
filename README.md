@@ -1,4 +1,4 @@
-# DirectShow-Libretro Core for Retroarch Windowx x64
+# DirectShow-Libretro Core for Retroarch Windows x64
 
 **DirectShowLibretroCore · 0.2.0**
 
