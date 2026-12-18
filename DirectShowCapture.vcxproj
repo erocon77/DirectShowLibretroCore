@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{60A197B3-ABD7-4F0B-ACA0-939A54EC1D0D}</ProjectGuid>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v142</PlatformToolset>
+    <VCToolsVersion>14.29.30133</VCToolsVersion>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ProcessingTest)'=='true'">
+    <ConfigurationType>Application</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <BuildRoot>$(MSBuildProjectDirectory)\build\</BuildRoot>
+    <OutDir>$(BuildRoot)cores\</OutDir>
+    <IntDir>$(BuildRoot)obj\</IntDir>
+    <TargetName>directshow_capture_libretro</TargetName>
+    <GenerateManifest>false</GenerateManifest>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ProcessingTest)'=='true'">
+    <OutDir>$(BuildRoot)</OutDir>
+    <TargetName>processing-test</TargetName>
+    <IntDir>$(OutDir)test-obj\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>src;third_party\libretro;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>Level4</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <AdditionalOptions>/utf-8 /Brepro %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>ole32.lib;oleaut32.lib;strmiids.lib;uuid.lib;windowscodecs.lib;cfgmgr32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/Brepro %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(ProcessingTest)'!='true'">
+    <Link>
+      <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
+      <ProgramDatabaseFile>$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(ProcessingTest)'!='true'">
+    <ClCompile Include="src\capture.cpp" />
+    <ClCompile Include="src\libretro.cpp" />
+    <ClCompile Include="src\processing.cpp" />
+    <ClCompile Include="src\session.cpp" />
+    <ClCompile Include="src\sink.cpp" />
+    <ClInclude Include="src\capture.hpp" />
+    <ClInclude Include="src\processing.hpp" />
+    <ClInclude Include="src\session.hpp" />
+    <ClInclude Include="src\sink.hpp" />
+    <ClInclude Include="third_party\libretro\libretro.h" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ProcessingTest)'=='true'">
+    <ClCompile Include="src\processing.cpp" />
+    <ClCompile Include="tests\processing.cpp">
+      <ObjectFileName>$(IntDir)processing_test.obj</ObjectFileName>
+    </ClCompile>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CopyCoreInfo" AfterTargets="Build" Condition="'$(ProcessingTest)'!='true'">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\directshow_capture_libretro.info"
+          DestinationFolder="$(BuildRoot)info\" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
