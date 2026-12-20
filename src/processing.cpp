@@ -17,6 +17,7 @@ using Microsoft::WRL::ComPtr;
 namespace capture {
 namespace {
 bool extraction(const Processing& options) { return options.scan == "extract"; }
+bool downscale(const Processing& options) { return options.method == "yadif2x_downscale"; }
 bool interlaced(const VideoFormat& format, const Processing& options) {
     return extraction(options) || options.scan == "interlaced" ||
            (options.scan == "auto" && format.interlaced);
@@ -152,9 +153,7 @@ __m128i mean(__m128i a, __m128i b) {
 }
 
 // CPU adaptation of OBS Studio deinterlace_base.effect, YADIF mode 0.
-// Copyright (c) 2023 Ruwen Hahn, John R. Bradley and Lain Bailey.
-// The adaptation uses 8-bit CPU pixels, SSE2 and DirectShow field history.
-// See licenses/OBS-YADIF-ISC.txt and THIRD_PARTY_NOTICES.md.
+// Ruwen Hahn, John R. Bradley and Lain Bailey. See the OBS Studio notice in README.md.
 template<bool edge>
 uint32_t yadif_pixel(const uint32_t* upper, const uint32_t* lower, int x, int width,
     __m128i older, __m128i newer, __m128i previous_upper, __m128i previous_lower,
@@ -223,6 +222,47 @@ void yadif_line(uint32_t* output, const Field& anchor, const Field& past_same,
             : yadif_pixel<true>(upper, lower, x, width, before, after, past_up, past_down, above, below);
     }
 }
+
+// Half-pixel-centered 2:1 kernels: evaluate at (tap - center) / 2 to widen the
+// support for antialiasing. Symmetric Q12 coefficients are normalized to 4096.
+constexpr std::array<int16_t, 8> bicubic_weights{-48, -144, 464, 1776, 1776, 464, -144, -48}; // Catmull-Rom
+constexpr std::array<int16_t, 8> lanczos2_weights{-36, -172, 477, 1779, 1779, 477, -172, -36};
+constexpr std::array<int16_t, 12> spline36_weights{22, 39, -130, -234, 550, 1801, 1801, 550, -234, -130, 39, 22};
+
+template<size_t Taps, typename Row>
+void filter_half_height(Frame& output, const std::array<int16_t, Taps>& weights, Row row_at) {
+    constexpr int first_offset = 1 - int(Taps / 2);
+    const int last_row = int(output.height) * 2 - 1;
+    const auto zero = _mm_setzero_si128();
+    const auto round = _mm_set1_epi32(2048);
+    std::array<__m128i, Taps> coefficients;
+    for (size_t tap = 0; tap < Taps; ++tap)
+        coefficients[tap] = _mm_set1_epi32(uint16_t(weights[tap]));
+
+    for (unsigned y = 0; y < output.height; ++y) {
+        std::array<const uint32_t*, Taps> rows;
+        for (size_t tap = 0; tap < Taps; ++tap)
+            rows[tap] = row_at(std::clamp(int(2 * y) + first_offset + int(tap), 0, last_row));
+        auto* out = output.pixels.data() + size_t(y) * output.width;
+        const auto filter_pixels = [&](unsigned x, bool pair) {
+            auto first = round, second = round;
+            for (size_t tap = 0; tap < Taps; ++tap) {
+                const auto* pixels = rows[tap] + x;
+                const auto packed = pair ? _mm_loadl_epi64(reinterpret_cast<const __m128i*>(pixels))
+                                         : _mm_cvtsi32_si128(int(*pixels));
+                const auto channels = _mm_unpacklo_epi8(packed, zero);
+                first = _mm_add_epi32(first, _mm_madd_epi16(_mm_unpacklo_epi16(channels, zero), coefficients[tap]));
+                second = _mm_add_epi32(second, _mm_madd_epi16(_mm_unpackhi_epi16(channels, zero), coefficients[tap]));
+            }
+            const auto scaled = _mm_packs_epi32(_mm_srai_epi32(first, 12), _mm_srai_epi32(second, 12));
+            return _mm_packus_epi16(scaled, zero);
+        };
+        unsigned x = 0;
+        for (; x + 1 < output.width; x += 2)
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(out + x), filter_pixels(x, true));
+        if (x < output.width) out[x] = uint32_t(_mm_cvtsi128_si32(filter_pixels(x, false)));
+    }
+}
 } // namespace
 
 OutputInfo output_info(const VideoFormat& video, const AudioFormat& audio, const Processing& options,
@@ -240,7 +280,7 @@ OutputInfo output_info(const VideoFormat& video, const AudioFormat& audio, const
         if (single_field) {
             if (weave) info.fps /= 2.0;
         } else if (!weave) info.fps *= 2.0;
-        if (extraction(options)) {
+        if (extraction(options) || downscale(options)) {
             if (!half_height) info.height /= 2;
         } else if (half_height) info.height *= 2;
     }
@@ -268,8 +308,13 @@ void apply_output_size(OutputInfo& info, const std::string& dar, unsigned width,
 }
 
 struct Processor::Impl {
+    struct FieldLuma {
+        uint8_t preferred, previous_preferred, current, previous;
+    };
     ComPtr<IWICImagingFactory> wic;
     std::deque<Field> history;
+    std::vector<uint32_t> downscale_rows;
+    std::vector<FieldLuma> extraction_rows;
     Rect crop_candidate, crop_locked;
     unsigned crop_count{}, crop_width{}, crop_height{};
     uint64_t crop_revision{};
@@ -393,6 +438,67 @@ struct Processor::Impl {
         return frame;
     }
 
+    void lock_extracted_edges(Frame& output, const Frame& current, const Frame& preferred,
+                              const Frame& previous, const Frame& previous_preferred) {
+        constexpr int min_contrast = 32;
+        constexpr int cache_size = 4;
+        const int width = int(current.width), height = int(current.height);
+        extraction_rows.resize(size_t(cache_size) * width);
+        std::array<int, cache_size> cached;
+        cached.fill(-1);
+        const auto row_at = [&](int y) {
+            const int slot = y % cache_size;
+            auto* row = extraction_rows.data() + size_t(slot) * width;
+            if (cached[slot] != y) {
+                const auto offset = size_t(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const auto p = offset + x;
+                    row[x] = {uint8_t(luma(preferred.pixels[p])), uint8_t(luma(previous_preferred.pixels[p])),
+                              uint8_t(luma(current.pixels[p])), uint8_t(luma(previous.pixels[p]))};
+                }
+                cached[slot] = y;
+            }
+            return row;
+        };
+        const auto stable_end = [](const FieldLuma& reference, const FieldLuma& other) {
+            constexpr int same_luma = 12;
+            return std::abs(reference.preferred - reference.previous_preferred) <= same_luma &&
+                std::abs(other.current - other.previous) <= same_luma &&
+                std::abs(reference.preferred - other.current) <= same_luma &&
+                std::abs(reference.previous_preferred - other.previous) <= same_luma;
+        };
+        for (int y = 1; y < height; ++y) {
+            const auto* upper = row_at(y - 1);
+            const auto* lower = row_at(y);
+            const auto* above = y >= 2 ? row_at(y - 2) : nullptr;
+            const auto* below = y + 1 < height ? row_at(y + 1) : nullptr;
+            for (int x = 0; x < width; ++x) {
+                const auto& a = upper[x];
+                const auto& b = lower[x];
+                const int contrast = b.preferred - a.preferred;
+                if (std::abs(contrast) < min_contrast) continue;
+                const int sign = contrast > 0 ? 1 : -1;
+                if (sign * (b.previous_preferred - a.previous_preferred) < min_contrast) continue;
+                const auto matches = [&](const FieldLuma& top, const FieldLuma& bottom) {
+                    return sign * (bottom.current - top.current) >= min_contrast &&
+                        sign * (bottom.previous - top.previous) >= min_contrast &&
+                        (stable_end(a, top) || stable_end(b, bottom));
+                };
+                if (matches(a, b)) continue;
+                int shift;
+                if (above && matches(above[x], a)) shift = -1;
+                else if (below && matches(b, below[x])) shift = 1;
+                else continue;
+                // Use the preferred field for both edge positions, including the
+                // neighboring row where the other field could leave a displaced stroke.
+                for (int row = y - 1 + std::min(shift, 0); row <= y + std::max(shift, 0); ++row) {
+                    const auto p = size_t(row) * width + x;
+                    output.pixels[p] = preferred.pixels[p];
+                }
+            }
+        }
+    }
+
     std::shared_ptr<Frame> reconstruct(Field field, const Processing& options, int preferred_parity,
                                        const Field* next_in_pair) {
         if (!history.empty() && history.front().parity == field.parity) history.clear();
@@ -425,30 +531,34 @@ struct Processor::Impl {
                 result->pixels[pixel] = stationary(pixel, pixel)
                     ? opposite[pixel] : current.pixels[pixel];
             }
+            if (options.extraction_edge_lock)
+                lock_extracted_edges(*result, current, *history[1].frame, *history[2].frame, *history[3].frame);
             return result;
         }
         if (weave && !paired) return {};
-        const bool yadif = options.method == "yadif2x";
+        const bool reduce_height = downscale(options);
+        const bool yadif = options.method == "yadif2x" || reduce_height;
         const bool use_yadif = yadif && paired && compatible(2) && (next_in_pair || compatible(3));
         const bool use_static_weave = !yadif && use_history && (options.method == "mad" || options.reduce_flicker);
-        auto result = make_frame(current.width, current.height * 2, current.received, current.pts);
-        for (unsigned y = 0; y < result->height; ++y) {
-            auto out = result->pixels.data() + size_t(y) * current.width;
+        const bool stabilize_downscale = reduce_height && options.downscale_reduce_flicker && use_history;
+        const auto render_missing = [&](uint32_t* out, unsigned y) {
             const auto here = size_t(y / 2) * current.width;
-            if (int(y & 1) == field.parity) {
-                std::copy_n(current.pixels.data() + here, current.width, out);
-                continue;
-            }
             if (weave) {
                 std::copy_n(history[1].frame->pixels.data() + here, current.width, out);
-                continue;
+                return;
             }
             if (use_yadif) {
                 // For the first field of a paired sample, the second field is already available.
                 const auto& older = next_in_pair ? history[1] : history[3];
                 const auto& newer = next_in_pair ? *next_in_pair : history[1];
                 yadif_line(out, field, history[2], older, newer, int(y));
-                continue;
+                if (stabilize_downscale) {
+                    for (unsigned x = 0; x < current.width; ++x) {
+                        if (stationary(here + x, here + x))
+                            out[x] = newer.frame->pixels[here + x];
+                    }
+                }
+                return;
             }
             const auto neighbor_row = (y & 1) ? std::min(y / 2 + 1, current.height - 1) :
                                        (y >= 2 ? y / 2 - 1 : 0);
@@ -459,6 +569,61 @@ struct Processor::Impl {
                     bob = history[1].frame->pixels[here + x];
                 out[x] = bob;
             }
+        };
+        if (reduce_height) {
+            const auto filter = options.downscale_filter;
+            const bool nearest = filter == DownscaleFilter::Even || filter == DownscaleFilter::Odd;
+            const int phase = filter == DownscaleFilter::Odd ? 1 : 0;
+            if (nearest && phase == field.parity) return field.frame;
+            auto output = make_frame(current.width, current.height, current.received, current.pts);
+            if (nearest) {
+                for (unsigned y = 0; y < output->height; ++y)
+                    render_missing(output->pixels.data() + size_t(y) * output->width, 2 * y + phase);
+                return output;
+            }
+
+            // Native rows are read in place. At most six interpolated rows are
+            // live in the widest filter window. Reuse their storage across fields.
+            constexpr int row_slots = int(spline36_weights.size() / 2);
+            const int slots = filter == DownscaleFilter::Box ? 1 : row_slots;
+            downscale_rows.resize(size_t(slots) * current.width);
+            std::array<int, row_slots> cached_rows;
+            cached_rows.fill(-1);
+            const auto row_at = [&](int y) -> const uint32_t* {
+                const int index = y / 2;
+                if ((y & 1) == field.parity)
+                    return current.pixels.data() + size_t(index) * current.width;
+                const int slot = index % slots;
+                auto* row = downscale_rows.data() + size_t(slot) * current.width;
+                if (cached_rows[slot] != y) {
+                    render_missing(row, y);
+                    cached_rows[slot] = y;
+                }
+                return row;
+            };
+            switch (filter) {
+            case DownscaleFilter::Bicubic: filter_half_height(*output, bicubic_weights, row_at); break;
+            case DownscaleFilter::Lanczos2: filter_half_height(*output, lanczos2_weights, row_at); break;
+            case DownscaleFilter::Spline36: filter_half_height(*output, spline36_weights, row_at); break;
+            default:
+                for (unsigned y = 0; y < output->height; ++y) {
+                    const auto* even = row_at(2 * y);
+                    const auto* odd = row_at(2 * y + 1);
+                    auto* out = output->pixels.data() + size_t(y) * output->width;
+                    for (unsigned x = 0; x < output->width; ++x)
+                        out[x] = average(even[x], odd[x]);
+                }
+                break;
+            }
+            return output;
+        }
+        auto result = make_frame(current.width, current.height * 2, current.received, current.pts);
+        for (unsigned y = 0; y < result->height; ++y) {
+            auto* out = result->pixels.data() + size_t(y) * current.width;
+            if (int(y & 1) == field.parity)
+                std::copy_n(current.pixels.data() + size_t(y / 2) * current.width, current.width, out);
+            else
+                render_missing(out, y);
         }
         if (weave) history.clear();
         return result;

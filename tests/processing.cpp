@@ -189,6 +189,179 @@ void yadif_checks() {
     check(output_info(format, {}, settings, "auto", true, false, single, half).fps == format.fps,
           "single-field YADIF does not double the reported rate");
 }
+
+void extraction_edge_lock_checks() {
+    using namespace capture;
+    VideoFormat format;
+    format.width = 11;
+    format.height = 14;
+    format.pitch = format.width * 4;
+    format.pixel = Pixel::Bgr32;
+    format.fps = 30000.0 / 1001;
+    const auto now = Clock::now();
+    bool single{}, half{};
+    for (const int parity : {0, 1}) {
+        Processor legacy, locked;
+        Processing adaptive{"extract", "bob", parity ? "bff" : "tff"};
+        Processing edge_lock = adaptive;
+        edge_lock.extraction_edge_lock = true;
+        const int preferred_row = 3;
+        const int other_row = preferred_row + (parity ? -1 : 1);
+        const uint8_t stroke = parity ? 10 : 235;
+        const auto fixture = [&](uint8_t background) {
+            auto sample = grayscale(format.width, format.height, background);
+            const auto draw = [&](int y, int phase) {
+                std::fill_n(sample.data.begin() + (size_t(2 * y + phase) * format.width + 3) * 4, 4 * 4, stroke);
+            };
+            draw(preferred_row, parity);
+            draw(other_row, 1 - parity);
+            return sample;
+        };
+        const auto old = fixture(60);
+        const auto next = fixture(140);
+        const auto first = locked.video(format, old, edge_lock, now, single, half);
+        const auto old_legacy = legacy.video(format, old, adaptive, now, single, half);
+        check(first[1]->pixels == old_legacy[1]->pixels, "edge lock warms up without delaying fields");
+        const auto baseline = legacy.video(format, next, adaptive, now, single, half);
+        const auto actual = locked.video(format, next, edge_lock, now, single, half);
+        const auto at = [&](const Frame& frame, int x, int y) { return frame.pixels[size_t(y) * format.width + x]; };
+        const auto pixel = uint32_t(stroke) * 0x010101;
+        check(actual.size() == 2 && actual[0]->height == format.height / 2 &&
+              actual[0]->pixels == baseline[0]->pixels && actual[1]->pts == baseline[1]->pts &&
+              actual[1]->due == baseline[1]->due, "edge lock preserves geometry, preferred field and field timing");
+        check(at(*baseline[1], 4, other_row) == pixel && at(*actual[1], 4, preferred_row) == pixel &&
+              at(*actual[1], 4, other_row) == 0x8c8c8c,
+              "edge lock restores the stroke and clears its displaced copy for either field order");
+
+        auto moving = next;
+        for (unsigned x = 0; x < format.width; ++x) {
+            const size_t far = (size_t(12 + (1 - parity)) * format.width + x) * 4;
+            std::fill_n(moving.data.begin() + far, 4, uint8_t(220));
+        }
+        const auto motion = locked.video(format, moving, edge_lock, now, single, half);
+        check(at(*motion[1], 4, 6) == 0xdcdcdc, "edge lock leaves distant moving pixels in the current field");
+        moving.discontinuity = true;
+        const auto reset = locked.video(format, moving, edge_lock, now, single, half);
+        check(at(*reset[1], 4, other_row) == pixel, "edge lock clears its temporal inputs on a discontinuity");
+    }
+}
+
+void downscale_checks() {
+    using namespace capture;
+    VideoFormat format;
+    format.width = 17;
+    format.height = 24;
+    format.pitch = format.width * 4;
+    format.pixel = Pixel::Bgr32;
+    format.fps = 30000.0 / 1001;
+    const auto now = Clock::now();
+    bool single{}, half{};
+    const struct {
+        DownscaleFilter filter;
+        std::vector<int> coefficients;
+    } cases[] = {
+        {DownscaleFilter::Even, {4096, 0}},
+        {DownscaleFilter::Odd, {0, 4096}},
+        {DownscaleFilter::Box, {2048, 2048}},
+        {DownscaleFilter::Bicubic, {-48, -144, 464, 1776, 1776, 464, -144, -48}},
+        {DownscaleFilter::Lanczos2, {-36, -172, 477, 1779, 1779, 477, -172, -36}},
+        {DownscaleFilter::Spline36, {22, 39, -130, -234, 550, 1801, 1801, 550, -234, -130, 39, 22}},
+    };
+    for (const auto* order : {"tff", "bff"}) {
+        for (const auto& [filter, coefficients] : cases) {
+            Processor full, scaled;
+            Processing original{"interlaced", "yadif2x", order};
+            Processing settings{"interlaced", "yadif2x_downscale", order};
+            settings.downscale_filter = filter;
+            for (int sample_index = 0; sample_index < 4; ++sample_index) {
+                auto sample = grayscale(format.width, format.height, 0);
+                sample.start += 333667 * sample_index;
+                for (size_t i = 0; i < sample.data.size(); ++i)
+                    sample.data[i] = uint8_t(i * 17 + i / format.pitch * 43 + sample_index * 61);
+                const auto reference = full.video(format, sample, original, now, single, half);
+                std::shared_ptr<Frame> first;
+                const auto actual = scaled.video(format, sample, settings, now, single, half,
+                    [&](const std::shared_ptr<Frame>& frame) { first = frame; });
+                check(actual.size() == 2 && first == actual.front(),
+                      "downscale publishes both fields from the current sample with the early first field");
+                for (size_t field = 0; field < actual.size(); ++field) {
+                    const auto& output = *actual[field];
+                    const auto& progressive = *reference[field];
+                    check(output.width == format.width && output.height == format.height / 2 &&
+                          output.pts == progressive.pts && output.due == progressive.due &&
+                          output.received == progressive.received, "downscale keeps width and YADIF timing");
+                    for (int y = 0; y < int(output.height); ++y) {
+                        for (unsigned x = 0; x < output.width; ++x) {
+                            uint32_t expected{};
+                            for (unsigned shift : {0u, 8u, 16u}) {
+                                int sum = 0;
+                                for (int tap = 0; tap < int(coefficients.size()); ++tap) {
+                                    const int source_y = std::clamp(2 * y + tap + 1 - int(coefficients.size()) / 2,
+                                                                    0, int(progressive.height) - 1);
+                                    const int value = (progressive.pixels[size_t(source_y) * format.width + x] >> shift) & 255;
+                                    sum += coefficients[tap] * value;
+                                }
+                                const int round = coefficients.size() > 2 ? 2048 : 0;
+                                expected |= uint32_t(std::clamp((sum + round) / 4096, 0, 255)) << shift;
+                            }
+                            check(output.pixels[size_t(y) * output.width + x] == expected,
+                                  "row-wise downscale matches the scalar YADIF reference at edges and odd widths");
+                        }
+                    }
+                }
+            }
+            const auto info = output_info(format, {}, settings, "auto", true, false, single, half);
+            check(info.height == format.height / 2 && info.width == format.width &&
+                  info.fps == 60000.0 / 1001 && info.dar == 4.0f / 3,
+                  "downscale reports half height and NTSC field rate");
+        }
+    }
+    Processor processor;
+    Processing settings{"interlaced", "yadif2x_downscale", "tff"};
+    auto sample = grayscale(format.width, format.height, 80);
+    settings.crop = {1, -1};
+    auto frames = processor.video(format, sample, settings, now, single, half);
+    check(frames[0]->width == 18 && frames[0]->height == 11 && frames[0]->pixels.front() == 0,
+          "crop still uses output pixels after downscale");
+    settings.crop = {};
+    settings.scan = "progressive";
+    frames = processor.video(format, sample, settings, now, single, half);
+    check(frames.size() == 1 && frames[0]->height == format.height,
+          "progressive scan leaves the input height and frame rate alone");
+
+    Processor unstabilized, stabilized;
+    Processing anti_flicker{"interlaced", "yadif2x_downscale", "tff"};
+    check(!anti_flicker.downscale_reduce_flicker && anti_flicker.reduce_flicker,
+          "240p adaptive anti-flicker defaults off independently of legacy field reduction");
+    for (const auto opposite : {uint8_t{80}, uint8_t{80}, uint8_t{90}}) {
+        sample = grayscale(format.width, format.height, 60);
+        for (unsigned y = 1; y < format.height; y += 2)
+            std::fill_n(sample.data.begin() + size_t(y) * format.pitch, format.pitch, opposite);
+        anti_flicker.downscale_reduce_flicker = false;
+        frames = unstabilized.video(format, sample, anti_flicker, now, single, half);
+        anti_flicker.downscale_reduce_flicker = true;
+        const auto stable = stabilized.video(format, sample, anti_flicker, now, single, half);
+        if (opposite == 90)
+            check(stable[0]->pixels.front() == 0x4b4b4b && stable[0]->pixels != frames[0]->pixels,
+                  "240p adaptive anti-flicker can substitute stationary opposite-field pixels");
+    }
+
+    processor.reset();
+    format.one_field = true;
+    format.height /= 2;
+    format.fps *= 2;
+    settings.scan = "interlaced";
+    sample = grayscale(format.width, format.height, 80);
+    for (int i = 0; i < 4; ++i) {
+        sample.parity = i % 2;
+        frames = processor.video(format, sample, settings, now, single, half);
+        check(frames.size() == 1 && frames[0]->height == format.height && frames[0]->pixels.front() == 0x505050,
+              "single-field downscale emits one output per input without lookahead");
+    }
+    const auto info = output_info(format, {}, settings, "auto", true, false, single, half);
+    check(info.height == format.height && info.fps == format.fps, "single-field downscale keeps the field rate");
+}
+
 void early_field_checks() {
     using namespace capture;
     VideoFormat format;
@@ -236,6 +409,8 @@ int main() {
     using namespace capture;
     crop_checks();
     yadif_checks();
+    extraction_edge_lock_checks();
+    downscale_checks();
     early_field_checks();
 
     VideoFormat video;

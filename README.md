@@ -1,6 +1,6 @@
 # DirectShow-Libretro Core for Retroarch Windows x64
 
-**DirectShowLibretroCore · 0.2.0**
+**DirectShowLibretroCore · 0.3.0**
 
 [한국어](#한국어) · [English](#english)
 
@@ -18,6 +18,8 @@ Windows x64용 Libretro 코어입니다. 외부 DirectShow 캡처 장치의 실�
 
 1. **Quick Menu → Core Options**에서 **Video Device**, **Video Input Source**, **Analog Video Standard**, **Video Capture Format** 순으로 설정합니다. 입력 소스 및 아날로그 규격 항목은 드라이버가 해당 제어를 제공할 때 나타납니다. 240p와 480i 소스가 동일한 DirectShow 포맷으로 표시될 수 있습니다.
 2. 주사 메타데이터가 올바르면 **Auto**를 사용합니다. 필요하면 **Progressive**로 강제하거나, 480i에는 **Interlaced**와 **Bob**, **Weave**, **Motion Adaptive**, **OBS YADIF 2x** 중 하나를 선택합니다. 240p가 두 필드를 담은 샘플로 들어오는 경우 **Field Extraction**을 사용해 보세요. 움직임이 앞뒤로 흔들리면 **Field Order**에서 TFF/BFF를 비교합니다. 정지 글자의 줄 떨림이나 잔상은 **Field Flicker Reduction**을 켜고 끄며 비교할 수 있습니다.
+   - 480i를 240p로 출력하려면 **Interlaced**에서 **YADIF 2x + Downscale**을 선택합니다. 수평 해상도와 필드레이트를 유지하며 높이를 절반으로 줄입니다. **240p Downscale Filter**는 **Nearest Neighbor (Even)**, **Nearest Neighbor (Odd)**, **Box Average**(기본값), **Bicubic**, **Lanczos2**, **Spline36**을 지원합니다. **240p Adaptive Anti-Flicker**의 기본값은 **Off**입니다.
+   - **Field Extraction**에서 **Field Flicker Reduction**이 켜져 있으면 **Field Extraction Flicker Method**에서 **Adaptive**(기본값)와 **Edge Lock**을 선택할 수 있습니다.
 3. RetroArch의 화면비를 **Core Provided**로 두고 **Display Aspect Ratio**를 조정합니다. CVBS의 자동 판정이 맞지 않으면 **4:3**을 지정합니다. 색상이 맞지 않으면 코어의 색 매트릭스와 범위 옵션을 확인합니다.
 4. **Audio Source**에서 **Disabled**, **Integrated** 또는 **External**을 선택합니다. 별도 USB 오디오 엔드포인트는 **Audio Device**에서 선택할 수 있습니다. **A/V Sync Offset**은 양수가 오디오를 늦추고 음수가 영상을 늦춥니다.
 5. **Crop**에서 Top/Left/Right/Bottom을 각각 −300~+300px로 조정합니다. 기본 값은 5px 단위이며 **Fine**을 더해 1px 단위로 맞춥니다. 양수는 잘라내고 음수는 출력 영역을 늘립니다. **Auto Crop → Scan Once**는 최대 약 4초 동안 안정된 테두리를 외곽에서 찾는 일회성 동작입니다. **Clear Result**는 자동 결과를 지우고 **Reset Crop → Reset All to 0**은 자동 결과와 수동·Fine 값을 모두 초기화합니다. Field Extraction의 Top/Bottom은 추출된 영상의 행 단위입니다.
@@ -49,6 +51,30 @@ build\processing-test.exe
 
 기록된 실기 검증은 Windows 11 x64 개발 PC 한 대, EZCAP 158 CVBS 장치와 RetroArch Nightly에서 수행했습니다. 표준 Stable API를 대상으로 작성했으며 이 공개 빌드의 Stable 인수시험은 기록에 없습니다. 이 환경 밖의 OS, PC, 캡처 장치 및 드라이버 조합은 검증하지 못했습니다. 정확한 환경, 시험 범위 및 제한은 [TESTING.md](TESTING.md)를 참조하세요.
 
+### 코어 내부 레이턴시
+
+단위는 ms입니다. 코어 전체 시간은 DirectShow 샘플 수신부터 RetroArch 영상 콜백 호출 직전까지이며, 2배 출력 모드는 두 필드를 함께 집계합니다. 출력 대기에는 코어의 출력 예약과 RetroArch가 프레임을 가져가기까지의 시간이 포함됩니다. 대표값의 계측 환경과 범위는 [TESTING.md](TESTING.md)에 기록했습니다.
+
+| 처리 로직 | 입력 해상도 | 영상 처리 평균 | 출력 대기 평균 | 코어 전체 평균 |
+| --- | --- | ---: | ---: | ---: |
+| 강제 Progressive / Bypass | 720×480 | 2.23 | 4.28 | 6.60 |
+| Bob | 720×480 | 3.10–4.87¹ | — | — |
+| Weave | 720×480 | 2.64–3.01¹ | — | — |
+| Motion Adaptive | 720×480 | 8.66 | 9.92 | 18.67 |
+| OBS YADIF 2x | 720×480 | 7.42 | 9.13 | 16.66 |
+| YADIF 2x + Downscale · Nearest Even | 720×480 | 3.89 | 8.32 | 12.31 |
+| YADIF 2x + Downscale · Nearest Odd | 720×480 | 5.51 | 13.27 | 18.88 |
+| YADIF 2x + Downscale · Box Average | 720×480 | 7.41 | 9.42 | 16.93 |
+| YADIF 2x + Downscale · Bicubic | 720×480 | 7.89 | 14.74 | 22.73 |
+| YADIF 2x + Downscale · Lanczos2 | 720×480 | 8.13 | 9.86 | 18.08 |
+| YADIF 2x + Downscale · Spline36 | 720×480 | 7.85 | 15.81 | 23.76 |
+| YADIF 2x + Downscale · Box Average + 안티 플리커 | 720×480 | 12.93 | 5.77 | 18.80 |
+| Field Extraction · 안티 플리커 Off | 640×480 | 2.20 | 23.42 | 25.77 |
+| Field Extraction · Adaptive | 640×480 | 3.95 | 22.88 | 26.92 |
+| Field Extraction · Edge Lock | 640×480 | 4.49 | 19.66 | 24.24 |
+
+¹ Bob과 Weave의 영상 처리 수치는 진단 스냅샷에서 관측한 범위입니다. 코어 전체 평균은 계측하지 않았습니다.
+
 ### 라이선스 및 AI 사용
 
 프로젝트 자체 코드는 **GPL-3.0-or-later**입니다. 포함된 Libretro 헤더의 MIT 및 OBS YADIF 이식 부분의 ISC 고지는 각각 유지됩니다. [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [DISTRIBUTION.md](DISTRIBUTION.md)
@@ -69,6 +95,8 @@ A Windows x64 Libretro core that sends live video and audio from a DirectShow ca
 
 1. In **Quick Menu → Core Options**, set **Video Device**, **Video Input Source**, **Analog Video Standard**, and **Video Capture Format** in that order. Input and analog-standard controls appear when the driver exposes them. A driver may report the same DirectShow format for 240p and 480i sources.
 2. Use **Auto** when the scan metadata is reliable. Force **Progressive** when necessary, or choose **Interlaced** and **Bob**, **Weave**, **Motion Adaptive**, or **OBS YADIF 2x** for 480i. Try **Field Extraction** when 240p arrives in paired-field samples. If motion jumps back and forth, compare TFF and BFF under **Field Order**. Toggle **Field Flicker Reduction** to compare line flicker or trailing detail in static text.
+   - For 240p output from 480i, choose **Interlaced** and **YADIF 2x + Downscale**. It halves the height and preserves the horizontal resolution and field rate. **240p Downscale Filter** supports **Nearest Neighbor (Even)**, **Nearest Neighbor (Odd)**, **Box Average** (default), **Bicubic**, **Lanczos2**, and **Spline36**. **240p Adaptive Anti-Flicker** defaults to **Off**.
+   - With **Field Flicker Reduction** enabled in **Field Extraction**, choose **Adaptive** (default) or **Edge Lock** under **Field Extraction Flicker Method**.
 3. Set RetroArch’s aspect ratio to **Core Provided** and adjust **Display Aspect Ratio**. Select **4:3** if automatic detection gives the wrong ratio for CVBS. Check the core’s color matrix and range options if colors look wrong.
 4. Set **Audio Source** to **Disabled**, **Integrated**, or **External**. Choose a separate USB audio endpoint under **Audio Device**. Positive **A/V Sync Offset** values delay audio. Negative values delay video.
 5. In **Crop**, set each of Top/Left/Right/Bottom from −300 to +300 pixels. The main values use 5-pixel steps. Use **Fine** for single-pixel adjustment. Positive values trim an edge and negative values expand the output area. **Auto Crop → Scan Once** searches the edges for a stable border for up to about four seconds. **Clear Result** clears the detected result. **Reset Crop → Reset All to 0** also resets the manual and Fine values. Top/Bottom operate in extracted output rows in Field Extraction.
@@ -99,6 +127,30 @@ The first command creates `build/cores/directshow_capture_libretro.dll` and `bui
 ### Validation scope
 
 Recorded hardware validation used one Windows 11 x64 development PC, one EZCAP 158 CVBS capture device, and RetroArch Nightly. The core targets the standard Stable API. The records do not include Stable acceptance testing for this release build. Other operating systems, PCs, capture devices, and driver combinations were not validated. See [TESTING.md](TESTING.md) for the exact setup, coverage, and limits.
+
+### In-core latency
+
+All times are in milliseconds. Total time runs from DirectShow sample arrival to immediately before the RetroArch video callback. Totals for double-rate modes include both fields. Output wait includes scheduled holding and the wait until RetroArch picks up the frame. See [TESTING.md](TESTING.md) for the measurement setup and scope.
+
+| Processing mode | Input resolution | Mean processing | Mean output wait | Mean total in core |
+| --- | --- | ---: | ---: | ---: |
+| Forced Progressive / Bypass | 720×480 | 2.23 | 4.28 | 6.60 |
+| Bob | 720×480 | 3.10–4.87¹ | — | — |
+| Weave | 720×480 | 2.64–3.01¹ | — | — |
+| Motion Adaptive | 720×480 | 8.66 | 9.92 | 18.67 |
+| OBS YADIF 2x | 720×480 | 7.42 | 9.13 | 16.66 |
+| YADIF 2x + Downscale · Nearest Even | 720×480 | 3.89 | 8.32 | 12.31 |
+| YADIF 2x + Downscale · Nearest Odd | 720×480 | 5.51 | 13.27 | 18.88 |
+| YADIF 2x + Downscale · Box Average | 720×480 | 7.41 | 9.42 | 16.93 |
+| YADIF 2x + Downscale · Bicubic | 720×480 | 7.89 | 14.74 | 22.73 |
+| YADIF 2x + Downscale · Lanczos2 | 720×480 | 8.13 | 9.86 | 18.08 |
+| YADIF 2x + Downscale · Spline36 | 720×480 | 7.85 | 15.81 | 23.76 |
+| YADIF 2x + Downscale · Box Average + Anti-Flicker | 720×480 | 12.93 | 5.77 | 18.80 |
+| Field Extraction · Anti-Flicker Off | 640×480 | 2.20 | 23.42 | 25.77 |
+| Field Extraction · Adaptive | 640×480 | 3.95 | 22.88 | 26.92 |
+| Field Extraction · Edge Lock | 640×480 | 4.49 | 19.66 | 24.24 |
+
+¹ The Bob and Weave processing values are ranges observed in diagnostic snapshots. Mean total latency was unmeasured.
 
 ### License and AI use
 

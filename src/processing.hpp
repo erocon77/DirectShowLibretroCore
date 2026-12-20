@@ -19,6 +19,7 @@ struct Frame {
 };
 enum class CropAction { None, Detect, Clear, Reset };
 enum class CropResult { None, Detected, NoBorders, Cleared, Reset };
+enum class DownscaleFilter { Even, Odd, Box, Bicubic, Lanczos2, Spline36 };
 constexpr int crop_limit = 300;
 struct Crop {
     int top{}, left{}, right{}, bottom{};
@@ -30,6 +31,9 @@ struct Processing {
     int matrix{}, range{};
     bool reduce_flicker{true};
     Crop crop;
+    DownscaleFilter downscale_filter{DownscaleFilter::Box};
+    bool downscale_reduce_flicker{};
+    bool extraction_edge_lock{};
 };
 struct OutputInfo {
     unsigned width{}, height{};

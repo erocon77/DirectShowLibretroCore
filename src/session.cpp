@@ -12,6 +12,7 @@ namespace capture {
 namespace {
 using namespace std::chrono;
 constexpr size_t max_incoming = 24;
+constexpr auto presentation_lead = milliseconds(2);
 
 bool same_info(const OutputInfo& a, const OutputInfo& b) {
     return a.width == b.width && a.height == b.height && a.fps == b.fps &&
@@ -112,7 +113,7 @@ Playback Session::playback() {
     }
     if (status_ == "Waiting for input" && now - running_since_ > seconds(2))
         status_ = "No valid video sample has arrived";
-    const auto deadline = now + milliseconds(2);
+    const auto deadline = now + presentation_lead;
     if (!scheduled_.empty() && scheduled_.front()->due <= deadline) {
         const auto late = paired_ ? now - duration_cast<Clock::duration>(duration<double>(1.0 / info_.fps)) : now;
         while (scheduled_.size() > 1 && scheduled_[1]->due <= late) {
@@ -308,10 +309,17 @@ void Session::process_video(Processor& processor, const Result& result, const Se
             period = duration_cast<Clock::duration>(duration<double>(1.0 / info.fps));
             const auto available = Clock::now() + milliseconds(std::max(-settings.offset_ms, 0));
             paired_ = total > 1;
-            due = available;
+            const bool pace_extraction = paired_ && processing.scan == "extract";
+            const auto lead = duration_cast<Clock::duration>(presentation_lead);
+            // A paired capture can arrive after its projected first-field slot.
+            // In extraction mode, shift the pair together if the first field
+            // missed that slot. Keep the phase through early capture bursts.
+            due = available + (pace_extraction ? lead : Clock::duration{});
             if (paired_ && last_due_ != Clock::time_point{}) {
                 const auto expected = last_due_ + period;
-                if (expected >= available - period && expected <= available + period)
+                const auto earliest = pace_extraction ? due : available - period;
+                const auto latest = available + (pace_extraction ? period + period / 2 : period);
+                if (expected >= earliest && expected <= latest)
                     due = expected;
             }
             last_capture_ = input.received;

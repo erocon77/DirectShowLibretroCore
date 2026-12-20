@@ -1,5 +1,21 @@
 # 검증 환경 및 범위 / Validation environment and scope
 
+## 0.3.0
+
+### 한국어
+
+- 아래 0.2.0 기록과 같은 개발 PC, EZCAP 158 CVBS 장치, RetroArch Nightly 및 D3D11을 사용했습니다. Field Extraction 출력 간격은 실제 240p 소스와 DirectShow 640×480 @ 30 fps YUY2로 확인했습니다. 측정 중 오디오와 셰이더는 껐습니다.
+- 계측 빌드에서 Off, Adaptive, Edge Lock을 각각 12초 측정했습니다. 모두 640×240에서 720장을 전달했고 누락된 필드는 0개였습니다. 두 필드 사이와 다음 쌍까지의 간격 중앙값은 세 설정 모두 약 16.7ms였습니다. 캡처 샘플 수신부터 RetroArch 영상 콜백 직전까지 평균은 각각 25.8ms, 26.9ms, 24.2ms였습니다. Edge Lock의 출력 간격 P95는 두 구간에서 각각 26.6ms와 24.9ms였습니다.
+- Release x64 소스 패키지를 빌드하고 영상·PCM 합성 회귀 검사를 실행했습니다. 이 버전의 하드웨어 확인 범위는 위 구성으로 한정됩니다. 모니터 표시 지연과 영상 품질 및 오디오 회귀는 이번 계측 범위 밖입니다.
+
+### English
+
+- Testing used the same development PC, EZCAP 158 CVBS device, RetroArch Nightly, and D3D11 as the 0.2.0 record below. Field Extraction cadence was measured with a native 240p source and a negotiated DirectShow format of 640×480 at 30 fps YUY2. Audio and shaders were disabled during the measurements.
+- The instrumented build ran for 12 seconds each with Off, Adaptive, and Edge Lock. Each run delivered 720 frames at 640×240 with zero missing fields. The median interval both within a pair and between pairs was about 16.7 ms in all three modes. The mean time from capture sample arrival to immediately before the RetroArch video callback was 25.8 ms, 26.9 ms, and 24.2 ms, respectively. Edge Lock recorded P95 intervals of 26.6 ms within a pair and 24.9 ms between pairs.
+- The Release x64 source package was built and the synthetic video and PCM regression suite was run. Hardware validation for this release is limited to the configuration above. Display latency, picture quality, and audio regression were outside the scope of this measurement.
+
+## 0.2.0
+
 ## 한국어
 
 ### 검증 환경

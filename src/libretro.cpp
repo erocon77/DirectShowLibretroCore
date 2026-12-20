@@ -56,6 +56,18 @@ constexpr struct CropEdgeOption {
     {"dshow_crop_right", "dshow_crop_right_fine", "Right", "Right Fine", &Crop::right},
     {"dshow_crop_bottom", "dshow_crop_bottom_fine", "Bottom", "Bottom Fine", &Crop::bottom},
 };
+constexpr struct DownscaleOption {
+    const char* key;
+    const char* label;
+    DownscaleFilter filter;
+} downscale_filters[] = {
+    {"even", "Nearest Neighbor (Even)", DownscaleFilter::Even},
+    {"odd", "Nearest Neighbor (Odd)", DownscaleFilter::Odd},
+    {"box", "Box Average", DownscaleFilter::Box},
+    {"bicubic", "Bicubic", DownscaleFilter::Bicubic},
+    {"lanczos2", "Lanczos2", DownscaleFilter::Lanczos2},
+    {"spline36", "Spline36", DownscaleFilter::Spline36},
+};
 
 constexpr std::vector<Choice> Catalog::* choice_lists[] = {
     &Catalog::video_devices, &Catalog::audio_devices, &Catalog::video_inputs,
@@ -199,6 +211,8 @@ struct Options {
 void display_options(const Settings& current) {
     const bool audio_on = current.capture.audio_mode != "disabled";
     const bool show_fields = current.processing.scan != "progressive";
+    const bool show_downscale = show_fields && current.processing.scan != "extract" &&
+        current.processing.method == "yadif2x_downscale";
     const struct { const char* key; bool visible; } visibility[] = {
         {"dshow_standard", !catalog.standards.empty()},
         {"dshow_audio_device", audio_on},
@@ -209,6 +223,9 @@ void display_options(const Settings& current) {
         {"dshow_field_order", show_fields},
         {"dshow_reduce_flicker", show_fields &&
             (current.processing.scan == "extract" || current.processing.method == "bob")},
+        {"dshow_extract_flicker_method", current.processing.scan == "extract" && current.processing.reduce_flicker},
+        {"dshow_downscale_filter", show_downscale},
+        {"dshow_downscale_reduce_flicker", show_downscale},
         {"dshow_page", std::max({catalog.video_formats.size(), catalog.audio_formats.size(),
             catalog.video_devices.size(), catalog.audio_devices.size(), catalog.video_inputs.size(),
             catalog.audio_inputs.size(), catalog.standards.size()}) >= RETRO_NUM_CORE_OPTION_VALUES_MAX - 1}
@@ -242,13 +259,25 @@ void publish_options(bool restore = true) {
     list.add("dshow_scan", "Input Scan Mode", "processing", "Auto uses reported scan and field metadata.",
         {{"auto","Auto"},{"progressive","Progressive"},{"interlaced","Interlaced"},{"extract","Field Extraction"}}, "auto");
     list.add("dshow_deinterlace", "Deinterlacing Method", "processing",
-        "Bob, Motion Adaptive and OBS YADIF 2x output one frame per field.",
-        {{"bob","Bob"},{"weave","Weave"},{"mad","Motion Adaptive"},{"yadif2x","OBS YADIF 2x"}}, "bob");
+        "Field-rate methods output one frame per field. YADIF 2x + Downscale also halves the output height.",
+        {{"bob","Bob"},{"weave","Weave"},{"mad","Motion Adaptive"},{"yadif2x","OBS YADIF 2x"},
+         {"yadif2x_downscale","YADIF 2x + Downscale"}}, "bob");
     list.add("dshow_field_order", "Field Order", "processing", "Auto falls back to top field first when order is unknown.",
         {{"auto","Auto"},{"tff","TFF"},{"bff","BFF"}}, "auto");
     list.add("dshow_reduce_flicker", "Field Flicker Reduction", "processing",
         "Stabilize still areas in Field Extraction and Bob while preserving field-rate motion.",
         {{"on","On"},{"off","Off"}}, "on");
+    list.add("dshow_extract_flicker_method", "Field Extraction Flicker Method", "processing",
+        "Edge Lock holds stationary vertical row transitions to the preferred field, including one-row field displacement.",
+        {{"adaptive","Adaptive"},{"edge_lock","Edge Lock"}}, "adaptive");
+    std::vector<Choice> vertical_filters;
+    for (const auto& entry : downscale_filters) vertical_filters.push_back({entry.key, entry.label});
+    list.add("dshow_downscale_filter", "240p Downscale Filter", "processing",
+        "Filter vertical rows only. Nearest Even and Odd select the same row phase for both fields.",
+        std::move(vertical_filters), "box");
+    list.add("dshow_downscale_reduce_flicker", "240p Adaptive Anti-Flicker", "processing",
+        "Use nearby original field pixels for reconstructed rows in still areas before downscaling.",
+        {{"off","Off"},{"on","On"}}, "off");
     list.add("dshow_dar", "Display Aspect Ratio", "processing", "Select Core Provided in RetroArch to use this ratio.",
         {{"auto","Auto"},{"4_3","4:3"},{"5_4","5:4"},{"16_9","16:9"},{"16_10","16:10"},
          {"21_9","21:9"},{"par","1:1 PAR"}}, "auto");
@@ -325,6 +354,12 @@ Settings read_settings() {
     current.processing.method = read("dshow_deinterlace", "bob");
     current.processing.order = read("dshow_field_order", "auto");
     current.processing.reduce_flicker = read("dshow_reduce_flicker", "on") == "on";
+    current.processing.extraction_edge_lock = read("dshow_extract_flicker_method", "adaptive") == "edge_lock";
+    const auto filter = read("dshow_downscale_filter", "box");
+    for (const auto& entry : downscale_filters) {
+        if (filter == entry.key) current.processing.downscale_filter = entry.filter;
+    }
+    current.processing.downscale_reduce_flicker = read("dshow_downscale_reduce_flicker", "off") == "on";
     current.processing.matrix = std::atoi(read("dshow_matrix", "auto").c_str());
     current.processing.range = std::atoi(read("dshow_range", "auto").c_str());
     const auto crop_offset = [](const char* coarse, const char* fine) {
@@ -387,6 +422,9 @@ void update() {
     const bool changed = rebuild || next.processing.scan != settings.processing.scan ||
         next.processing.method != settings.processing.method || next.processing.order != settings.processing.order ||
         next.processing.reduce_flicker != settings.processing.reduce_flicker ||
+        next.processing.extraction_edge_lock != settings.processing.extraction_edge_lock ||
+        next.processing.downscale_filter != settings.processing.downscale_filter ||
+        next.processing.downscale_reduce_flicker != settings.processing.downscale_reduce_flicker ||
         next.processing.matrix != settings.processing.matrix || next.processing.range != settings.processing.range ||
         crop.top != old_crop.top || crop.left != old_crop.left || crop.right != old_crop.right ||
         crop.bottom != old_crop.bottom || crop.revision != old_crop.revision ||
@@ -486,7 +524,7 @@ RETRO_API void retro_init() {
 }
 RETRO_API void retro_deinit() { session.reset(); log_printf = nullptr; }
 RETRO_API void retro_get_system_info(retro_system_info* info) {
-    *info = {"DirectShow Capture", "0.2.0", "", false, false};
+    *info = {"DirectShow Capture", "0.3.0", "", false, false};
 }
 RETRO_API void retro_get_system_av_info(retro_system_av_info* info) { *info = av; }
 RETRO_API void retro_set_controller_port_device(unsigned, unsigned) {}
