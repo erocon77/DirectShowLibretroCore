@@ -1,5 +1,46 @@
 # 검증 환경 및 범위 / Validation environment and scope
 
+## 0.5.1
+
+- 한국어 — Release x64와 합성 회귀 검사에서 정적 경계 보정, 움직이는 픽셀 보존, TFF/BFF, 타임스탬프·출력 수 유지, Weave의 불연속 리셋과 단일 필드 페어링, 기존 240p 크롭 레코드 호환을 확인했습니다.
+- 한국어 — 최종 ZIP의 DLL을 RetroArch Nightly 1.22.2 (`25c2945`), D3D11, EZCAP 158 CVBS의 640×480 @ 30 fps YUY2에서 실행했습니다. 두 Anti-Flicker 옵션 모두에서 Weave는 약 30 fps, Bob·Motion Adaptive·OBS YADIF 2x·Field Extraction은 약 60 fps를 유지했습니다. 기존 결합 설정을 불러와 OBS YADIF 2x, Half Height, Nearest Odd, Edge Lock과 축소 후 5px 크롭이 유지되어 640×235 @ 60 fps가 출력되는 것을 확인했습니다. 오디오는 껐으며 주관적 영상 품질과 다른 장치 및 RetroArch Stable은 검증 범위 밖입니다.
+- English — The Release x64 build and synthetic suite checked stationary edge correction, preservation of moving pixels, both field orders, timestamps and output counts, Weave pairing with single-field samples and reset on discontinuities, and compatibility with saved 240p crop records.
+- English — The packaged DLL was tested in RetroArch Nightly 1.22.2 (`25c2945`) with D3D11 and an EZCAP 158 CVBS capture at 640×480, 30 fps, YUY2. With either Anti-Flicker option, Weave delivered about 30 fps, and Bob, Motion Adaptive, OBS YADIF 2x, and Field Extraction delivered about 60 fps. Loading the former combined configuration preserved OBS YADIF 2x, Half Height, Nearest Odd, Edge Lock, and a 5 px crop after scaling, yielding 640×235 at 60 fps. Audio was disabled. Subjective picture quality, other devices, and RetroArch Stable were outside the validation scope.
+
+## 0.5.0
+
+- 한국어 — Release x64 및 합성 회귀 검사에서 640×400p70→640×200p70, 홀수 크기와 비정수 배율, 6개 필터의 단색 보존, 고정 Even/Odd 위상, 패딩·크롭, Field Extraction 필드 순서, 결합 YADIF 크기 보존을 확인했습니다.
+- 한국어 — 120Hz 콜백을 모사하여 70·50·59.94→60fps를 각각 120초간 검사했습니다. 예상 반복·폐기 수, 프런트엔드 일시 정지 뒤 슬롯 건너뛰기, 타임스탬프 누락·리셋과 A/V 오프셋을 확인했습니다. TFF/BFF에서 실험적 Edge Lock이 움직이는 영역과 장면 불연속에서 기본 YADIF 픽셀을 보존하는지 검사했습니다. 색 보정은 합성 YUY2/UYVY/NV12 및 RGB 샘플로 검사했습니다.
+- 한국어 — RetroArch Nightly 1.22.2 (`25c2945`), D3D11, EZCAP 158 CVBS의 640×480 @ 30 fps YUY2에서 640×200 프로그레시브 출력, 320×200 독립 축소와 색 보정, 30→60 및 60→50 FPS 전환, 60 FPS Field Extraction 복귀를 확인했습니다. 코어 레이턴시는 DirectShow 샘플 수신부터 RetroArch 콜백 직전까지입니다. 실제 주사율, 영상 화질, 오디오 재생과 A/V 동기, 다른 장치와 Stable은 확인 범위 밖입니다. [상세 구현 및 계측 보고서](DirectShowLibretroCore_Extension_Implementation_Report_ko.md)
+- English — The Release x64 build and synthetic suite covered 640×400p70→640×200p70, odd extents and fractional ratios, constant-color preservation across all six filters, fixed Even/Odd phases, padding and cropping, field order in Field Extraction, and unchanged geometry in combined YADIF downscale.
+- English — A simulated 120 Hz frontend exercised 70, 50, and 59.94 fps to 60 fps for 120 seconds each. Checks covered drop and repeat counts, skipping slots after a frontend pause, timestamp loss and resets, and the A/V offset. Experimental Edge Lock was checked for baseline YADIF pixels in moving areas and on discontinuities under both field orders. Color correction was checked on synthetic YUY2/UYVY/NV12 and RGB samples.
+- English — On RetroArch Nightly 1.22.2 (`25c2945`), D3D11, and EZCAP 158 CVBS at 640×480 YUY2 and 30 fps, the core delivered 640×200 progressive output, 320×200 independent scaling with color correction, 30→60 and 60→50 frame sync, and returned to 60 fps Field Extraction. Core latency was measured from DirectShow sample receipt to immediately before the RetroArch callback. Physical refresh, subjective picture quality, live audio and A/V sync, other devices, and RetroArch Stable were outside this validation.
+
+## 0.4.0 (Unreleased / 미출시)
+
+- 한국어 — Release x64 빌드 및 합성 회귀 검사에서 Balanced 위상, Low Latency와 Smooth의 시작·버스트 동작, 시작한 필드 쌍의 보존, 진단 통계, 수동·확정 자동 크롭의 조기 출력과 픽셀·PTS 일치를 확인했습니다.
+- 한국어 — 개발 PC의 RetroArch Nightly 1.22.2 (`25c2945`), D3D11, EZCAP 158 CVBS, DirectShow 640×480 @ 30 fps YUY2에서 영상 실기를 수행했습니다. 수동 크롭을 적용한 Field Extraction은 세 정책 모두 약 60 fps였고 최종 실행의 드롭 카운터는 0이었습니다. 코어 내부 평균 레이턴시는 Balanced 21.41 ms, Low Latency 14.93 ms, Smooth 30.95 ms였습니다.
+- 한국어 — 오디오는 비활성화했습니다. PCM 버퍼 관측은 코드·빌드와 합성 PCM 변환 검사 범위입니다. 실제 아날로그 소스 주사 방식과 물리 디스플레이 지연, 영상 품질, 오디오 실기, 다른 장치 또는 프런트엔드에서의 동작은 검증 범위 밖입니다. [구현 보고서](DirectShowLibretroCore_Extension_Implementation_Report_ko.md)
+- English — The Release x64 build and synthetic regression tests covered Balanced phase behavior, Low Latency and Smooth startup and bursts, preservation of field pairs already in progress, diagnostic statistics, and early manual or locked auto-crop output with matching pixels and PTS.
+- English — Video was tested on the development PC with RetroArch Nightly 1.22.2 (`25c2945`), D3D11, EZCAP 158 CVBS, and a negotiated DirectShow format of 640×480 at 30 fps YUY2. With manual crop, Field Extraction delivered about 60 fps under all three policies, with a final-run drop counter of zero. Mean in-core latency was 21.41 ms for Balanced, 14.93 ms for Low Latency, and 30.95 ms for Smooth.
+- English — Audio was disabled. PCM buffer checks were limited to code inspection, compilation, and synthetic PCM conversion. Native analog scan mode, display latency, picture quality, live audio, and other devices or frontends were outside the validation scope.
+
+### F09
+
+- 한국어 — 같은 개발 PC의 Nightly에서 두 `.dscap` 프로필의 개별 코어 옵션, 오버라이드·셰이더의 자동 적용, 플레이리스트 조회와 확장자 기반 코어 선택을 확인했습니다. 잘못된 버전은 거절됐고 콘텐츠 없는 실행은 성공했습니다.
+- 한국어 — 실기 소스에서 안정적인 테두리를 찾지 못한 경우 Save가 거절됐습니다. 유효한 테스트 저장값을 사용해 명시적 복원·저장과 다른 프로필의 격리를 확인했습니다. 실제 검출과 저장값 경계 검사는 합성 회귀에 포함했습니다. 실기 오디오는 껐습니다.
+- English — On the same Nightly setup, two `.dscap` profiles loaded distinct core options, game-specific overrides and a shader preset. The playlist entries were listed and the core was detected by extension. An unsupported file version was rejected, and the core also started without content.
+- English — The live source did not yield stable borders, so Save rejected the empty result. A valid test record was used to verify explicit restore, save, and isolation between profiles in RetroArch. Crop detection and saved bounds were covered by synthetic tests. Audio was disabled during the live checks.
+
+### F04 / F02
+
+- 한국어 — PCM 목표·시작 기준·저장 상한을 44.1/48kHz, 30/50/60Hz 콜백 및 양수·음수 오프셋으로 합성 검사했습니다. 아날로그·USB·외부 오디오의 실시간 재생, 메뉴 복귀, underrun 및 A/V 동기는 실기 검증 범위 밖입니다.
+- 한국어 — 합성 영상 타이밍에서 25·29.97·30·50·59.94·60·70fps, 100ns 타임스탬프 정밀도, 누락·역행·반복 PTS, 불연속, 도착 버스트, 도착률 대체 및 수동값 불일치를 확인했습니다.
+- 한국어 — EZCAP 158의 DirectShow 640×480 @ 30fps YUY2 영상에서 프로그레시브 30→25fps, Field Extraction의 수동 입력 35fps→명목 출력 70fps, 실측 모드의 타임스탬프 확정과 명목 출력 60fps 복귀를 RetroArch Nightly에서 확인했습니다. 물리 70Hz 출력이나 70fps 캡처 소스를 실측하지 않았습니다.
+- English — Synthetic PCM tests covered target depth, startup, and capacity at 44.1 and 48 kHz, with 30, 50, and 60 Hz callbacks and positive and negative sync offsets. Live audio playback, menu resume, underruns, and A/V synchronization were outside the hardware validation scope.
+- English — Synthetic capture timing covered 25, 29.97, 30, 50, 59.94, 60, and 70 fps, 100 ns timestamps, missing, backward, or repeated timestamps, discontinuities, arrival bursts, arrival-rate fallback, and manual mismatch detection.
+- English — With EZCAP 158 negotiating 640×480 YUY2 at 30 fps, RetroArch Nightly accepted a progressive timing change from 30 to 25 fps and a manual 35 fps input setting for nominal 70 fps field extraction. Measured mode confirmed the timestamp rate and returned to nominal 60 fps. Physical 70 Hz presentation and a native 70 fps capture source were untested.
+
 ## 0.3.0
 
 ### 한국어

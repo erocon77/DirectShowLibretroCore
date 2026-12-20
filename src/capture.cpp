@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #include "sink.hpp"
 #include <wrl/client.h>
 #include <ks.h>
@@ -49,13 +47,6 @@ std::string utf8(const wchar_t* value) {
     WideCharToMultiByte(CP_UTF8, 0, value, -1, out.data(), size, nullptr, nullptr);
     out.pop_back();
     return out;
-}
-std::string key(const std::string& value) {
-    uint64_t id = 14695981039346656037ull;
-    for (unsigned char ch : value) id = (id ^ ch) * 1099511628211ull;
-    char output[20];
-    sprintf_s(output, "%016llx", static_cast<unsigned long long>(id));
-    return output;
 }
 std::string hr_message(const std::string& action, HRESULT hr) {
     char code[20];
@@ -125,7 +116,7 @@ std::vector<Device> devices(const GUID& category) {
             }
             VariantClear(&value);
         }
-        const auto id = key(utf8(identity.c_str()));
+        const auto id = stable_id(utf8(identity.c_str()));
         if (label.empty()) label = utf8(identity.c_str());
         std::transform(identity.begin(), identity.end(), identity.begin(), towlower);
         auto container = container_id(identity);
@@ -256,7 +247,7 @@ std::string format_id(const AM_MEDIA_TYPE& media, bool audio) {
             ? reinterpret_cast<const VIDEOINFOHEADER2*>(media.pbFormat)->AvgTimePerFrame
             : reinterpret_cast<const VIDEOINFOHEADER*>(media.pbFormat)->AvgTimePerFrame;
     }
-    return key(label + "|" + std::to_string(interval) + "|" + std::to_string(media.formattype.Data1));
+    return stable_id(label + "|" + std::to_string(interval) + "|" + std::to_string(media.formattype.Data1));
 }
 
 std::vector<Output> outputs(IBaseFilter* filter, const GUID& major) {
@@ -308,7 +299,7 @@ std::vector<Output> outputs(IBaseFilter* filter, const GUID& major) {
             label = utf8(info.achName);
             if (info.pFilter) info.pFilter->Release();
         }
-        out.push_back({{key(id), label}, pin, capture});
+        out.push_back({{stable_id(id), label}, pin, capture});
     }
     std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
         return a.capture > b.capture;
@@ -499,8 +490,10 @@ std::string pixel_name(Pixel pixel) {
 }
 
 struct Graph::Impl {
-    explicit Impl(Receiver callback) : receive(std::move(callback)) {}
+    Impl(Receiver callback, const std::atomic<uint64_t>& diagnostic)
+        : receive(std::move(callback)), diagnostic_generation(diagnostic) {}
     Receiver receive;
+    const std::atomic<uint64_t>& diagnostic_generation;
     ComPtr<IGraphBuilder> graph;
     ComPtr<ICaptureGraphBuilder2> builder;
     ComPtr<IMediaControl> control;
@@ -545,7 +538,7 @@ struct Graph::Impl {
             }
         }
         ComPtr<Sink> sink;
-        sink.Attach(new Sink(*type, audio, receive));
+        sink.Attach(new Sink(*type, audio, receive, diagnostic_generation));
         auto hr = target->AddFilter(sink.Get(), audio ? L"Libretro audio" : L"Libretro video");
         if (FAILED(hr)) return hr_message("Cannot add capture sink", hr);
         hr = target->ConnectDirect(pin, sink->input(), type);
@@ -583,7 +576,8 @@ struct Graph::Impl {
     }
 };
 
-Graph::Graph(Receiver receiver) : impl_(new Impl(std::move(receiver))) {}
+Graph::Graph(Receiver receiver, const std::atomic<uint64_t>& diagnostic_generation)
+    : impl_(new Impl(std::move(receiver), diagnostic_generation)) {}
 Graph::~Graph() { close(); delete impl_; }
 void Graph::close() {
     auto& state = *impl_;

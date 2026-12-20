@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #include "sink.hpp"
 #include <wrl/client.h>
 #include <cstring>
@@ -232,15 +230,20 @@ public:
     STDMETHODIMP GetAllocatorRequirements(ALLOCATOR_PROPERTIES*) override { return E_NOTIMPL; }
     STDMETHODIMP Receive(IMediaSample* source) override {
         if (!source) return E_POINTER;
+        const auto generation = owner_.audio_ ? 0 : owner_.diagnostic_generation_.load(std::memory_order_relaxed);
+        Sample sample;
+        if (generation & 1) {
+            sample.diagnostic_generation = generation;
+            sample.sink_entry = Clock::now();
+        }
         if (flushing_) return S_FALSE;
         if (owner_.state_ == State_Stopped) return VFW_E_WRONG_STATE;
-        Sample sample;
         BYTE* data{};
         auto length = source->GetActualDataLength();
         if (length <= 0 || length > source->GetSize() || length > 128 * 1024 * 1024 ||
             FAILED(source->GetPointer(&data)) || !data) return S_OK;
         sample.discontinuity = source->IsDiscontinuity() == S_OK;
-        source->GetTime(&sample.start, &sample.end);
+        if (FAILED(source->GetTime(&sample.start, &sample.end))) sample.start = sample.end = -1;
         AM_MEDIA_TYPE* changed = nullptr;
         if (source->GetMediaType(&changed) == S_OK && changed) {
             sample.type_changed = true;
@@ -263,7 +266,11 @@ public:
             }
         }
         try {
-            if (!sample.type_changed) sample.data.assign(data, data + length);
+            if (!sample.type_changed) {
+                if (sample.diagnostic_generation) sample.copy_begin = Clock::now();
+                sample.data.assign(data, data + length);
+                if (sample.diagnostic_generation) sample.copy_end = Clock::now();
+            }
             owner_.receive_(owner_.audio_, std::move(sample));
         } catch (const std::bad_alloc&) {
             return E_OUTOFMEMORY;
@@ -288,8 +295,9 @@ private:
     std::atomic<bool> flushing_{};
 };
 
-Sink::Sink(const AM_MEDIA_TYPE& expected, bool audio, Graph::Receiver receiver)
-    : receive_(std::move(receiver)), audio_(audio) {
+Sink::Sink(const AM_MEDIA_TYPE& expected, bool audio, Graph::Receiver receiver,
+           const std::atomic<uint64_t>& diagnostic_generation)
+    : receive_(std::move(receiver)), audio_(audio), diagnostic_generation_(diagnostic_generation) {
     pin_ = new Input(*this);
     if (FAILED(copy_media(expected_, expected))) {
         delete pin_;

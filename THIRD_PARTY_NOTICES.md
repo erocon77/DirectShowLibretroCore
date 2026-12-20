@@ -1,7 +1,7 @@
 # 제3자 고지 및 참조 출처 / Third-party notices and references
 
-이 목록은 0.2.0에서 외부 파일을 포함하거나 코드를 이식한 경우와, 동작 및 문서만 참고한 경우를 모두 기록합니다. 프로젝트 자체 코드의 GPL-3.0-or-later와 제3자 원문 고지는 함께 적용됩니다.  
-This inventory covers third-party files and adaptations in 0.2.0, along with materials consulted for behavior and documentation. Project-authored code is GPL-3.0-or-later. The original third-party notices remain in effect.
+이 목록은 포함된 외부 파일과 이식한 구현, 동작·API·문서를 참고한 자료를 기록합니다. 프로젝트 자체 코드의 GPL-3.0-or-later와 제3자 원문 고지는 함께 적용됩니다.  
+This inventory records included third-party files, adapted implementations, and references for behavior, APIs, and documentation. Project-authored code is GPL-3.0-or-later. The original third-party notices remain in effect.
 
 ## 포함 또는 이식 / Included or adapted
 

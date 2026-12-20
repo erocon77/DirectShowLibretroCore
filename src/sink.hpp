@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #pragma once
 
 #include "capture.hpp"
@@ -15,7 +13,8 @@ HRESULT copy_media(AM_MEDIA_TYPE& target, const AM_MEDIA_TYPE& source);
 
 class Sink final : public IBaseFilter {
 public:
-    Sink(const AM_MEDIA_TYPE& expected, bool audio, Graph::Receiver receiver);
+    Sink(const AM_MEDIA_TYPE& expected, bool audio, Graph::Receiver receiver,
+         const std::atomic<uint64_t>& diagnostic_generation);
     IPin* input();
     const AM_MEDIA_TYPE& media() const;
 
@@ -47,5 +46,6 @@ private:
     Input* pin_{};
     Graph::Receiver receive_;
     bool audio_;
+    const std::atomic<uint64_t>& diagnostic_generation_;
 };
 } // namespace capture

@@ -1,12 +1,12 @@
 # DirectShow-Libretro Core for Retroarch Windows x64
 
-**DirectShowLibretroCore · 0.3.0**
+**DirectShowLibretroCore · 0.5.1**
 
 [한국어](#한국어) · [English](#english)
 
 ## 한국어
 
-Windows x64용 Libretro 코어입니다. 외부 DirectShow 캡처 장치의 실시간 영상과 오디오를 RetroArch에 전달합니다. 콘텐츠 파일 없이 실행하며, 코어는 XRGB8888 영상과 16비트 스테레오 PCM을 출력합니다. 화면비에 따른 스케일링, CRT 셰이더 및 SDR→HDR 표시는 RetroArch에서 설정합니다.
+Windows x64용 Libretro 코어입니다. 외부 DirectShow 캡처 장치의 실시간 영상과 오디오를 RetroArch에 전달합니다. 콘텐츠 파일 없이 실행하거나 `.dscap`으로 소스별 프로필을 열 수 있습니다. 코어는 XRGB8888 영상과 16비트 스테레오 PCM을 출력합니다. 출력 해상도는 코어에서, 표시 화면비·CRT 셰이더·SDR→HDR은 RetroArch에서 설정할 수 있습니다.
 
 ### 실행 환경 및 설치
 
@@ -16,14 +16,57 @@ Windows x64용 Libretro 코어입니다. 외부 DirectShow 캡처 장치의 실�
 
 ### 사용법
 
-1. **Quick Menu → Core Options**에서 **Video Device**, **Video Input Source**, **Analog Video Standard**, **Video Capture Format** 순으로 설정합니다. 입력 소스 및 아날로그 규격 항목은 드라이버가 해당 제어를 제공할 때 나타납니다. 240p와 480i 소스가 동일한 DirectShow 포맷으로 표시될 수 있습니다.
-2. 주사 메타데이터가 올바르면 **Auto**를 사용합니다. 필요하면 **Progressive**로 강제하거나, 480i에는 **Interlaced**와 **Bob**, **Weave**, **Motion Adaptive**, **OBS YADIF 2x** 중 하나를 선택합니다. 240p가 두 필드를 담은 샘플로 들어오는 경우 **Field Extraction**을 사용해 보세요. 움직임이 앞뒤로 흔들리면 **Field Order**에서 TFF/BFF를 비교합니다. 정지 글자의 줄 떨림이나 잔상은 **Field Flicker Reduction**을 켜고 끄며 비교할 수 있습니다.
-   - 480i를 240p로 출력하려면 **Interlaced**에서 **YADIF 2x + Downscale**을 선택합니다. 수평 해상도와 필드레이트를 유지하며 높이를 절반으로 줄입니다. **240p Downscale Filter**는 **Nearest Neighbor (Even)**, **Nearest Neighbor (Odd)**, **Box Average**(기본값), **Bicubic**, **Lanczos2**, **Spline36**을 지원합니다. **240p Adaptive Anti-Flicker**의 기본값은 **Off**입니다.
-   - **Field Extraction**에서 **Field Flicker Reduction**이 켜져 있으면 **Field Extraction Flicker Method**에서 **Adaptive**(기본값)와 **Edge Lock**을 선택할 수 있습니다.
-3. RetroArch의 화면비를 **Core Provided**로 두고 **Display Aspect Ratio**를 조정합니다. CVBS의 자동 판정이 맞지 않으면 **4:3**을 지정합니다. 색상이 맞지 않으면 코어의 색 매트릭스와 범위 옵션을 확인합니다.
-4. **Audio Source**에서 **Disabled**, **Integrated** 또는 **External**을 선택합니다. 별도 USB 오디오 엔드포인트는 **Audio Device**에서 선택할 수 있습니다. **A/V Sync Offset**은 양수가 오디오를 늦추고 음수가 영상을 늦춥니다.
-5. **Crop**에서 Top/Left/Right/Bottom을 각각 −300~+300px로 조정합니다. 기본 값은 5px 단위이며 **Fine**을 더해 1px 단위로 맞춥니다. 양수는 잘라내고 음수는 출력 영역을 늘립니다. **Auto Crop → Scan Once**는 최대 약 4초 동안 안정된 테두리를 외곽에서 찾는 일회성 동작입니다. **Clear Result**는 자동 결과를 지우고 **Reset Crop → Reset All to 0**은 자동 결과와 수동·Fine 값을 모두 초기화합니다. Field Extraction의 Top/Bottom은 추출된 영상의 행 단위입니다.
-6. 장치 상태가 바뀌었거나 옵션 목록이 오래됐으면 **Reinitialize Capture**를 전환합니다. 진단 시 **Capture Diagnostics**와 RetroArch의 파일 로그를 켜고, 장치 모델, 소스 규격, 실제 협상된 포맷, 코어 옵션, 관련 DirectShow 로그를 함께 기록합니다. 경로·장치 식별자 등 개인정보가 들어 있는지 확인한 뒤 GitHub Issues에 첨부합니다.
+```mermaid
+flowchart TD
+    Main["Main Menu"] --> Load["Load Core → DirectShow Capture → Start Core"]
+    Main --> Profile["Load Content → .dscap → DirectShow Capture"]
+    Load --> Options["Quick Menu → Core Options"]
+    Profile --> Options
+    Options --> Video["Video Capture"]
+    Options --> Processing["Video Processing"]
+    Processing --> Scan["Input Scan Mode → Deinterlacing Method"]
+    Processing --> Flicker["Anti-Flicker"]
+    Options --> Scaling["Output Scaling"]
+    Options --> Color["Software Color"]
+    Options --> Crop["Crop"]
+    Options --> Audio["Audio Capture"]
+    Options --> Capture["Capture Control"]
+```
+
+| 코어 메뉴 / Core menu | 한국어 | English |
+| --- | --- | --- |
+| **Video Capture** | **Video Device → Video Input Source → Analog Video Standard → Video Capture Format** 순으로 고릅니다. 아날로그 규격은 장치가 제공할 때 표시됩니다. 포맷은 드라이버의 입력 협상값입니다. 240p와 480i 소스가 같은 포맷으로 표시될 수 있습니다. | Select **Video Device → Video Input Source → Analog Video Standard → Video Capture Format**. The analog standard appears on devices that expose the control. The format is the negotiated capture input. The driver may report the same format for 240p and 480i sources. |
+| **Video Processing** | **Input Scan Mode**에서 프로그레시브는 **Progressive**, 480i는 **Interlaced**, 두 필드에 담긴 240p는 **Field Extraction**을 선택합니다. 장치의 메타데이터를 쓰려면 **Auto**를 선택합니다. 인터레이스에서는 디인터레이싱과 **Field Order**를 조정합니다. | In **Input Scan Mode**, use **Progressive** for progressive input, **Interlaced** for 480i, or **Field Extraction** for 240p carried in paired fields. **Auto** uses device metadata. Set the deinterlacing method and **Field Order** for interlaced input. |
+| **Output Scaling** | 일반 경로에서 **Output Width / Height**와 **Scaling Filter**를 설정합니다. 기본값은 두 축 모두 **Native**입니다. | Set **Output Width / Height** and **Scaling Filter** for the independent scaler. Both axes default to **Native**. |
+| **Software Color** | 지원 입력에서 크로마 위치, 블랙·화이트 레벨, 채도, 색상각을 조정합니다. | Adjust chroma position, black and white levels, saturation, and hue on supported inputs. |
+| **Crop** | **Top / Left / Right / Bottom**에서 양수는 잘라내고 음수는 확장합니다. Field Extraction의 Top/Bottom은 추출 후 영상의 행을 기준으로 합니다. 자동 탐색은 **Auto Crop → Scan Once**, 전체 초기화는 **Reset Crop → Reset All to 0**입니다. | Positive **Top / Left / Right / Bottom** values trim edges and negative values extend them. In Field Extraction, Top/Bottom are measured in rows of the extracted image. Use **Auto Crop → Scan Once** to detect borders and **Reset Crop → Reset All to 0** to reset. |
+| **Audio Capture** | **Audio Source**에서 **Disabled**, **Integrated**, **External**을 선택합니다. 장치에 따라 **Audio Input Source**와 **Audio Capture Format**도 고를 수 있습니다. | Choose **Disabled**, **Integrated**, or **External** under **Audio Source**. **Audio Input Source** and **Audio Capture Format** are available when exposed by the device. |
+| **Capture Control** | 입력 FPS는 **Capture Frame Rate**, 출력 FPS는 **Output Frame Rate**에서 조정합니다. 캡처를 다시 열려면 **Reinitialize Capture** 값을 A↔B로 변경합니다. | Set incoming timing under **Capture Frame Rate** and presentation timing under **Output Frame Rate**. Toggle **Reinitialize Capture** between A and B to reopen capture. |
+
+#### 세부 설정 / Settings reference
+
+| 항목 / Setting | 한국어 | English |
+| --- | --- | --- |
+| **Deinterlacing Method / Field Order** | Bob, Weave, Motion Adaptive, OBS YADIF 2x를 지원합니다. 움직임이 앞뒤로 흔들리면 TFF와 BFF를 비교합니다. 장치가 이미 영상을 복원하거나 변환한 경우 원래의 필드 시간 정보가 사라졌을 수 있습니다. | Available methods are Bob, Weave, Motion Adaptive, and OBS YADIF 2x. Compare TFF and BFF if motion reverses between fields. Driver reconstruction or conversion can discard the original field timing. |
+| **Anti-Flicker** | 네 가지 디인터레이서와 Field Extraction에서 **Default**, **Off**, **Adaptive Anti-Flicker**, **Edge Lock** 중 하나를 선택합니다. Default는 Bob과 Field Extraction에서 Adaptive를, 다른 방식에서 Off를 사용합니다. Adaptive는 정적 영역의 떨림을 줄이고, Edge Lock은 안정된 고대비 경계를 선명하게 유지하는 데 초점을 둡니다. 프로그레시브 입력은 이 처리를 건너뜁니다. | Select **Default**, **Off**, **Adaptive Anti-Flicker**, or **Edge Lock** with any deinterlacer or with Field Extraction. Default uses Adaptive for Bob and Field Extraction and Off for the other methods. Adaptive reduces flicker in stationary areas. Edge Lock targets stable, high-contrast edges. Progressive input bypasses this processing. |
+| **Output Scaling / Crop Coordinates** | 480i를 같은 너비와 필드레이트의 240p로 출력하려면 **OBS YADIF 2x → Native** 너비 → **Half Height**를 선택합니다. **Input Pixels**는 복원·필드 추출 후, 축소 전에 크롭합니다. **Scaled Pixels**는 축소 결과에서 크롭합니다. 기존 결합 모드의 설정은 OBS YADIF 2x, Half Height, 기존 필터와 Scaled Pixels로 이전됩니다. 스케일러는 Half, 높이 200/240/288/480p, Custom을 지원합니다. Custom 범위는 너비 16~1920px(16px 간격), 높이 10~1080px(10px 간격)입니다. 두 축을 지정하면 **Fit to Output**에서 Stretch, Pad, Center Crop을 선택합니다. | For 480i to 240p at the field rate and original width, select **OBS YADIF 2x → Native** width → **Half Height**. **Input Pixels** crops after reconstruction or extraction and before scaling. **Scaled Pixels** crops the scaled result. Saved combined-mode settings migrate to OBS YADIF 2x, Half Height, the existing filter, and Scaled Pixels. The scaler offers Half, height presets of 200/240/288/480p, and Custom. Custom spans 16–1920 px in 16 px steps for width and 10–1080 px in 10 px steps for height. With both axes selected, **Fit to Output** offers Stretch, Pad, and Center Crop. |
+| **Scaling Filter** | Nearest Even/Odd, Box Average, Bicubic, Lanczos2, Spline36을 지원합니다. Nearest 위상은 2:1 축소에서 Even/Odd로 나뉘며 필드가 바뀌어도 고정됩니다. Box는 면적 가중을 사용하고 고급 필터는 축소율에 맞게 커널을 넓힙니다. | Filters are Nearest Even/Odd, Box Average, Bicubic, Lanczos2, and Spline36. Nearest uses distinct, fixed phases at exactly 2:1 across both fields. Box is area-weighted and the advanced filters widen their kernels for downscaling. |
+| **Display Aspect Ratio / YUV Matrix / Color Range** | 코어 화면비를 사용하려면 RetroArch에서 **Core Provided**를 선택합니다. Auto에서 CVBS 화면비가 맞지 않으면 코어의 **Display Aspect Ratio**를 4:3으로 설정합니다. **YUV Color Matrix**와 **Input Color Range**는 입력의 변환 기준입니다. CRT 셰이더와 물리적 표시 모드는 RetroArch와 드라이버에서 설정합니다. | Select RetroArch’s **Core Provided** aspect ratio to apply the core’s ratio. Set **Display Aspect Ratio** to 4:3 if Auto is incorrect for a CVBS source. **YUV Color Matrix** and **Input Color Range** describe the input conversion. RetroArch and the driver control CRT shaders and physical display modes. |
+| **Crop / Auto Crop** | 각 변은 5px 단위 값에 **Fine**의 −2~+2px를 더해 −300~+300px까지 1px 단위로 설정합니다. 캡처 영역 밖은 검은색입니다. 위치만 옮기려면 마주 보는 두 변에 같은 크기의 반대 부호를 넣습니다. **Scan Once**는 최대 4초간 테두리를 탐색하며 수동 보정은 확정 영역 위에 적용합니다. **Save Result / Restore Saved Result**는 같은 프로필·장치·입력·포맷·크롭 전 영상 구성에서 결과를 재사용합니다. 저장본은 RetroArch **System**의 `directshow-crop-v1`에 두며 **Clear Result**와 **Reset All to 0**은 활성 감지 결과를 지웁니다. | Combine each 5 px step with **Fine** (−2 to +2 px) for 1 px adjustment over −300 to +300 px. Areas outside capture are black. Equal and opposite values on opposing edges shift the viewport without changing its extent. **Scan Once** searches for borders for up to four seconds. Manual crop applies to the locked viewport. **Save Result / Restore Saved Result** reuse a viewport for the matching profile, device, input, format, and pre-crop video configuration. Saved results live in `directshow-crop-v1` under RetroArch’s **System** directory. **Clear Result** and **Reset All to 0** clear the active detected result. |
+| **Software Color** | YUY2/UYVY의 **Horizontal Chroma Offset**은 ±8px 범위에서 0.5px 단위이며 양수는 색을 오른쪽으로 옮깁니다. 블랙·화이트 레벨, 채도, 색상각은 YUY2/UYVY/NV12에서 RGB 변환 전에 조정합니다. | **Horizontal Chroma Offset** shifts YUY2/UYVY chroma by up to ±8 px in half-pixel steps. Positive shifts color right. Black and white levels, saturation, and hue are applied to YUY2/UYVY/NV12 before RGB conversion. |
+| **Capture Frame Rate / Output Frame Rate** | 입력은 **Negotiated FPS**가 기본입니다. **Measured FPS**는 타임스탬프와 도착률이 약 20초 이상 일치하거나, PTS를 사용할 수 없을 때 도착률이 약 40초 이상 안정되면 세션당 한 번 적용합니다. **Manual Override**는 들어오는 샘플의 FPS를 지정합니다. 출력은 **Follow Processed Input**이 기본이며 이때 Balanced, Low Latency, Smooth 페이싱을 선택합니다. 별도 출력 FPS를 지정하면 프레임을 선택·반복하면서 **Frame Sync Buffer**를 Minimum 또는 One Output Period로 설정할 수 있습니다. | Input defaults to **Negotiated FPS**. **Measured FPS** applies once per capture session when timestamp and arrival rates agree after about 20 seconds, or when the arrival-only estimate remains stable for about 40 seconds if PTS is unusable. **Manual Override** sets the incoming sample rate. Output defaults to **Follow Processed Input**, with Balanced, Low Latency, or Smooth pacing. A separate output rate selects and repeats frames and enables **Frame Sync Buffer** with Minimum or One Output Period. |
+| **Audio Buffer Target / A/V Sync Offset** | 목표는 20·30·50·100ms, 기본은 30ms입니다. 시작할 때 목표와 한 번의 PCM 콜백 분량이 필요합니다. 양수 오프셋은 오디오, 음수는 영상을 지연시킵니다. Integrated가 맞는 오디오를 찾지 못하면 **Audio Device**에서 캡처 장치의 별도 USB 오디오를 고릅니다. | Buffer targets are 20, 30, 50, and 100 ms, with 30 ms as the default. Startup needs the target plus one PCM callback’s worth of samples. Positive offset delays audio and negative offset delays video. If Integrated cannot identify the audio endpoint, select the capture device’s separate USB audio under **Audio Device**. |
+| **Capture Diagnostics** | RetroArch의 **Logging Verbosity**와 **Log to File**을 함께 켭니다. 5초마다 구간별 평균·P50/P95/P99, 필드 간격, 드롭·반복, PCM 깊이를 기록합니다. `total`은 DirectShow 수신부터 RetroArch 영상 콜백 직전까지이며 `sync_drops`, `sync_repeats`, `sync_missed`는 각각 선택에서 빠진 프레임, 반복 슬롯, 호출 사이에 지나간 슬롯입니다. | Enable RetroArch’s **Logging Verbosity** and **Log to File** as well. The core logs per-stage mean and P50/P95/P99, field cadence, drops and repeats, and PCM depth every five seconds. `total` spans DirectShow sample arrival to immediately before the RetroArch video callback. `sync_drops`, `sync_repeats`, and `sync_missed` count superseded frames, repeated slots, and slots elapsed between frontend calls. |
+| **Capture Options Page** | 장치·입력·포맷 목록이 한 페이지에 들어가지 않으면 페이지를 바꿉니다. | Change pages when device, input, or format lists exceed a single page. |
+| **.dscap 프로필 / Profiles** | 소스마다 이름이 다른 UTF-8 `.dscap`을 만들고 첫 줄에 `DSCAP 1`을 씁니다. 파일을 연 뒤 **Manage Core Options → Save Game Options**, **Overrides → Save Game Overrides**, **Shaders → Save Preset → Save Game Preset**을 사용할 수 있습니다. 플레이리스트에는 파일 경로와 **DirectShow Capture**를 지정합니다. 기존 `.opt`를 새 환경에 가져오면 장치·포맷을 한 번 열고 선택값을 확인합니다. | Create a uniquely named UTF-8 `.dscap` file for each source and put `DSCAP 1` on the first line. Then use **Manage Core Options → Save Game Options**, **Overrides → Save Game Overrides**, or **Shaders → Save Preset → Save Game Preset**. Playlist entries use the file path and **DirectShow Capture**. When importing `.opt` files into a new setup, open the device and format once and verify the saved choices. |
+
+캡처를 기다리는 동안 코어는 검은 영상과 활성 오디오의 무음을 출력합니다. 캡처 장치가 스스로 검정이나 정지 화면을 계속 보내면 실제 신호 단절을 판별하기 어려울 수 있습니다.
+
+While waiting for capture, the core outputs black video and silence if audio is enabled. If the device keeps sending black or frozen frames, the core may be unable to distinguish signal loss.
+
+문제를 보고할 때는 장치 모델, 소스 규격, 실제 협상 포맷, 코어 옵션과 관련 DirectShow 로그를 기록합니다. GitHub Issues에 첨부하기 전에 개인 경로와 장치 식별자를 확인합니다.
+
+When reporting a problem, include the device model, source signal, negotiated format, core options, and relevant DirectShow log lines. Check for private paths and device identifiers before attaching logs to a GitHub issue.
 
 ### 소스 빌드
 
@@ -44,16 +87,16 @@ build\processing-test.exe
 - 장치가 광고하고 실제로 전달하는 DirectShow 포맷이 지원 범위를 결정합니다. YUY2, UYVY, NV12, RGB24, RGB32와 WIC 기반 MJPEG 경로가 있으며, 해당 장치와 해상도에서의 호환성은 별도 검증이 필요합니다. 다중화 A/V 스트림과 네이티브 HDR/10비트 캡처는 지원 범위 밖입니다.
 - 주사 모드 자동 선택은 드라이버 메타데이터에 의존합니다. 드라이버가 이미 재구성한 프레임에서는 원래 필드를 완전히 복원할 수 없습니다. OBS YADIF 2x는 CPU 이식이며 OBS의 색 처리 및 출력과 픽셀 단위 일치를 보장하지 않습니다.
 - 음수 크롭은 장치가 전달한 프레임 내부 픽셀만 드러낼 수 있으며, 그 밖은 검은색으로 채웁니다. 어두운 장면, 의도적인 레터박스, 움직이는 경계에서는 자동 크롭 실패 또는 오검출이 가능합니다.
-- 60fps로 출력하더라도 모든 프레임의 지연이나 출력 간격이 16.67ms로 고정되지는 않습니다. 크롭이 적용됐거나 자동 크롭이 진행 중이면 두 필드를 함께 처리합니다. 전체 입력→화면 지연에는 장치·드라이버·RetroArch·디스플레이가 추가로 관여합니다.
+- 60fps에서 명목상 프레임 간격은 16.67ms이며, 실제 표시 간격과 레이턴시는 처리·페이싱에 따라 달라집니다. 자동 크롭이 테두리를 탐색하는 동안에는 두 필드의 출력을 함께 검사합니다. 전체 입력→화면 지연에는 장치·드라이버·RetroArch·디스플레이도 관여합니다.
 - 장치 핫플러그 자동 복구는 지원하지 않습니다. 유효 샘플이 멈추면 타임아웃으로 처리할 수 있지만 장치가 검은 화면이나 마지막 프레임을 계속 보내면 실제 신호 손실을 구분하지 못할 수 있습니다. 장치가 사라지면 다시 연결한 뒤 수동으로 재초기화합니다.
 
 ### 검증 범위
 
-기록된 실기 검증은 Windows 11 x64 개발 PC 한 대, EZCAP 158 CVBS 장치와 RetroArch Nightly에서 수행했습니다. 표준 Stable API를 대상으로 작성했으며 이 공개 빌드의 Stable 인수시험은 기록에 없습니다. 이 환경 밖의 OS, PC, 캡처 장치 및 드라이버 조합은 검증하지 못했습니다. 정확한 환경, 시험 범위 및 제한은 [TESTING.md](TESTING.md)를 참조하세요.
+기록된 실기 검증은 Windows 11 x64 개발 PC 한 대, EZCAP 158의 CVBS 입력과 RetroArch Nightly에서 수행했습니다. 0.5.1은 Nightly 1.22.2 (`25c2945`), D3D11, DirectShow 640×480 @ 30 fps YUY2에서 영상 출력과 기존 옵션 이전을 확인했습니다. 실기 오디오는 비활성화했습니다. RetroArch Stable, 다른 OS·PC·장치·드라이버 조합 및 주관적 화질은 이 버전에서 미검증입니다. [검증 환경과 시험 기록](TESTING.md)
 
 ### 코어 내부 레이턴시
 
-단위는 ms입니다. 코어 전체 시간은 DirectShow 샘플 수신부터 RetroArch 영상 콜백 호출 직전까지이며, 2배 출력 모드는 두 필드를 함께 집계합니다. 출력 대기에는 코어의 출력 예약과 RetroArch가 프레임을 가져가기까지의 시간이 포함됩니다. 대표값의 계측 환경과 범위는 [TESTING.md](TESTING.md)에 기록했습니다.
+아래는 0.3.0 배포 문서에 수록한 대표 계측값입니다. 표의 `YADIF 2x + Downscale`은 계측 당시 메뉴명입니다. 단위는 ms입니다. 코어 전체 시간은 DirectShow 샘플 수신부터 RetroArch 영상 콜백 직전까지이며, 2배 출력 모드는 두 필드를 함께 집계합니다. 출력 대기에는 코어의 출력 예약과 RetroArch가 프레임을 가져가기까지의 시간이 포함됩니다. [계측 환경과 범위](TESTING.md)
 
 | 처리 로직 | 입력 해상도 | 영상 처리 평균 | 출력 대기 평균 | 코어 전체 평균 |
 | --- | --- | ---: | ---: | ---: |
@@ -83,7 +126,7 @@ OpenAI Codex는 소스 조사, 구현, 회귀 검사, 실기시험 자동화 및
 
 ## English
 
-A Windows x64 Libretro core that sends live video and audio from a DirectShow capture device to RetroArch. It starts without a content file and outputs XRGB8888 video and signed 16-bit stereo PCM. RetroArch handles aspect-ratio scaling, CRT shaders, and SDR-to-HDR presentation.
+A Windows x64 Libretro core that sends live video and audio from a DirectShow capture device to RetroArch. It can start without a content file or open a `.dscap` profile for a source. The core outputs XRGB8888 video and signed 16-bit stereo PCM. Set output resolution in the core and configure display aspect ratio, CRT shaders, and SDR-to-HDR presentation in RetroArch.
 
 ### Runtime requirements and installation
 
@@ -93,14 +136,7 @@ A Windows x64 Libretro core that sends live video and audio from a DirectShow ca
 
 ### Usage
 
-1. In **Quick Menu → Core Options**, set **Video Device**, **Video Input Source**, **Analog Video Standard**, and **Video Capture Format** in that order. Input and analog-standard controls appear when the driver exposes them. A driver may report the same DirectShow format for 240p and 480i sources.
-2. Use **Auto** when the scan metadata is reliable. Force **Progressive** when necessary, or choose **Interlaced** and **Bob**, **Weave**, **Motion Adaptive**, or **OBS YADIF 2x** for 480i. Try **Field Extraction** when 240p arrives in paired-field samples. If motion jumps back and forth, compare TFF and BFF under **Field Order**. Toggle **Field Flicker Reduction** to compare line flicker or trailing detail in static text.
-   - For 240p output from 480i, choose **Interlaced** and **YADIF 2x + Downscale**. It halves the height and preserves the horizontal resolution and field rate. **240p Downscale Filter** supports **Nearest Neighbor (Even)**, **Nearest Neighbor (Odd)**, **Box Average** (default), **Bicubic**, **Lanczos2**, and **Spline36**. **240p Adaptive Anti-Flicker** defaults to **Off**.
-   - With **Field Flicker Reduction** enabled in **Field Extraction**, choose **Adaptive** (default) or **Edge Lock** under **Field Extraction Flicker Method**.
-3. Set RetroArch’s aspect ratio to **Core Provided** and adjust **Display Aspect Ratio**. Select **4:3** if automatic detection gives the wrong ratio for CVBS. Check the core’s color matrix and range options if colors look wrong.
-4. Set **Audio Source** to **Disabled**, **Integrated**, or **External**. Choose a separate USB audio endpoint under **Audio Device**. Positive **A/V Sync Offset** values delay audio. Negative values delay video.
-5. In **Crop**, set each of Top/Left/Right/Bottom from −300 to +300 pixels. The main values use 5-pixel steps. Use **Fine** for single-pixel adjustment. Positive values trim an edge and negative values expand the output area. **Auto Crop → Scan Once** searches the edges for a stable border for up to about four seconds. **Clear Result** clears the detected result. **Reset Crop → Reset All to 0** also resets the manual and Fine values. Top/Bottom operate in extracted output rows in Field Extraction.
-6. Toggle **Reinitialize Capture** after a device change or if the option list is stale. For troubleshooting, enable **Capture Diagnostics** and RetroArch file logging. Record the device model, source signal, negotiated capture format, settings, and relevant DirectShow log lines. Check any logs for private paths and device identifiers before attaching them to a GitHub issue.
+Open **Quick Menu → Core Options** after starting the core or loading a `.dscap` profile. The shared menu flowchart and settings tables above include English instructions for each option. [Menu flowchart and settings](#사용법)
 
 ### Build from source
 
@@ -121,16 +157,16 @@ The first command creates `build/cores/directshow_capture_libretro.dll` and `bui
 - Supported formats depend on what the driver advertises and actually delivers. The core has YUY2, UYVY, NV12, RGB24, RGB32, and WIC-based MJPEG paths. Compatibility at other resolutions and on other devices requires testing. Multiplexed A/V streams and native HDR/10-bit capture are outside the supported scope.
 - Automatic scan mode depends on driver metadata. Fields cannot be fully recovered once a driver has reconstructed them. OBS YADIF 2x is a CPU adaptation and does not guarantee pixel-identical results to OBS’s color and output pipeline.
 - Negative cropping can expose pixels within the delivered capture frame. It fills areas beyond that frame with black. Auto crop can fail or misidentify borders in dark scenes, intentional letterboxing, or moving edges.
-- A 60 fps output does not imply 16.67 ms of latency or fixed 16.67 ms delivery intervals for every frame. The core processes the fields together while auto crop is running or a crop is applied. End-to-end latency also includes the capture device, driver, RetroArch, and display.
+- At 60 fps, the nominal frame interval is 16.67 ms. Actual delivery intervals and latency depend on processing and pacing. The core examines both field outputs while auto crop is detecting borders. End-to-end latency also includes the capture device, driver, RetroArch, and display.
 - Automatic capture-device hot-plug recovery is unavailable. The core can detect a sample timeout, but a device that keeps sending black frames or its last frame can conceal signal loss. Reconnect a missing device and reinitialize capture manually.
 
 ### Validation scope
 
-Recorded hardware validation used one Windows 11 x64 development PC, one EZCAP 158 CVBS capture device, and RetroArch Nightly. The core targets the standard Stable API. The records do not include Stable acceptance testing for this release build. Other operating systems, PCs, capture devices, and driver combinations were not validated. See [TESTING.md](TESTING.md) for the exact setup, coverage, and limits.
+Recorded hardware validation used one Windows 11 x64 development PC, the CVBS input of an EZCAP 158, and RetroArch Nightly. For 0.5.1, video output and migration of saved options were checked using Nightly 1.22.2 (`25c2945`), D3D11, and a DirectShow format of 640×480 at 30 fps YUY2. Audio was disabled during the hardware check. RetroArch Stable, other OS, PC, device and driver combinations, and subjective picture quality remain unverified for this version. [Validation environment and results](TESTING.md)
 
 ### In-core latency
 
-All times are in milliseconds. Total time runs from DirectShow sample arrival to immediately before the RetroArch video callback. Totals for double-rate modes include both fields. Output wait includes scheduled holding and the wait until RetroArch picks up the frame. See [TESTING.md](TESTING.md) for the measurement setup and scope.
+The table preserves the representative measurements published in the 0.3.0 documentation. `YADIF 2x + Downscale` is the menu name used during those measurements. All times are in milliseconds. Total time runs from DirectShow sample arrival to immediately before the RetroArch video callback. Totals for double-rate modes include both fields. Output wait includes scheduled holding and the wait until RetroArch picks up the frame. [Measurement environment and scope](TESTING.md)
 
 | Processing mode | Input resolution | Mean processing | Mean output wait | Mean total in core |
 | --- | --- | ---: | ---: | ---: |
@@ -157,3 +193,23 @@ All times are in milliseconds. Total time runs from DirectShow sample arrival to
 Project-authored code is licensed under **GPL-3.0-or-later**. The included Libretro header retains its MIT notice, and the OBS YADIF adaptation retains its ISC notice. [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [DISTRIBUTION.md](DISTRIBUTION.md)
 
 OpenAI Codex assisted with source research, implementation, regression tests, hardware test automation, and drafting. The project owner reviewed the requirements and approved the release candidate. Both language versions were written from the same technical context without an external translation service. [AI_USAGE.md](AI_USAGE.md) · [CHANGELOG.md](CHANGELOG.md)
+
+## OBS Studio YADIF license notice
+
+`	ext
+Copyright (c) 2023 Ruwen Hahn <palana@stunned.de>
+                   John R. Bradley <jrb@turrettech.com>
+                   Lain Bailey <lain@obsproject.com>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+``n

@@ -60,16 +60,20 @@
   <ItemGroup Condition="'$(ProcessingTest)'!='true'">
     <ClCompile Include="src\capture.cpp" />
     <ClCompile Include="src\libretro.cpp" />
+    <ClCompile Include="src\profile.cpp" />
     <ClCompile Include="src\processing.cpp" />
     <ClCompile Include="src\session.cpp" />
     <ClCompile Include="src\sink.cpp" />
     <ClInclude Include="src\capture.hpp" />
     <ClInclude Include="src\processing.hpp" />
+    <ClInclude Include="src\profile.hpp" />
     <ClInclude Include="src\session.hpp" />
     <ClInclude Include="src\sink.hpp" />
+    <ClInclude Include="src\timing.hpp" />
     <ClInclude Include="third_party\libretro\libretro.h" />
   </ItemGroup>
   <ItemGroup Condition="'$(ProcessingTest)'=='true'">
+    <ClCompile Include="src\profile.cpp" />
     <ClCompile Include="src\processing.cpp" />
     <ClCompile Include="tests\processing.cpp">
       <ObjectFileName>$(IntDir)processing_test.obj</ObjectFileName>

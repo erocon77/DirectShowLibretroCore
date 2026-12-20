@@ -1,13 +1,23 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace capture {
+using Clock = std::chrono::steady_clock;
+inline std::string stable_id(std::string_view value) {
+    uint64_t id = 14695981039346656037ull;
+    for (unsigned char byte : value) id = (id ^ byte) * 1099511628211ull;
+    std::string output(16, '0');
+    for (auto it = output.rbegin(); it != output.rend(); ++it, id >>= 4)
+        *it = "0123456789abcdef"[id & 15];
+    return output;
+}
 enum class Pixel { Yuy2, Uyvy, Nv12, Bgr24, Bgr32, Mjpeg };
 
 struct VideoFormat {
@@ -29,6 +39,8 @@ struct Sample {
     int64_t start{-1}, end{-1};
     int parity{-1}, first_parity{-1};
     bool repeat{}, discontinuity{}, type_changed{};
+    uint64_t diagnostic_generation{};
+    Clock::time_point sink_entry{}, copy_begin{}, copy_end{};
 };
 
 struct Choice {
@@ -56,7 +68,7 @@ struct Result {
 class Graph {
 public:
     using Receiver = std::function<void(bool, Sample&&)>;
-    explicit Graph(Receiver receiver);
+    Graph(Receiver receiver, const std::atomic<uint64_t>& diagnostic_generation);
     ~Graph();
     Graph(const Graph&) = delete;
     Graph& operator=(const Graph&) = delete;

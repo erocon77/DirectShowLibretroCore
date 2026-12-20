@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later AND ISC
-
 #include "processing.hpp"
 #include <windows.h>
 #include <wincodec.h>
@@ -10,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <emmintrin.h>
+#include <type_traits>
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
@@ -17,7 +16,6 @@ using Microsoft::WRL::ComPtr;
 namespace capture {
 namespace {
 bool extraction(const Processing& options) { return options.scan == "extract"; }
-bool downscale(const Processing& options) { return options.method == "yadif2x_downscale"; }
 bool interlaced(const VideoFormat& format, const Processing& options) {
     return extraction(options) || options.scan == "interlaced" ||
            (options.scan == "auto" && format.interlaced);
@@ -263,6 +261,123 @@ void filter_half_height(Frame& output, const std::array<int16_t, Taps>& weights,
         if (x < output.width) out[x] = uint32_t(_mm_cvtsi128_si32(filter_pixels(x, false)));
     }
 }
+
+struct ScaleLayout {
+    int width{}, height{}, active_width{}, active_height{};
+    int left{}, top{}, source_width{}, source_height{};
+};
+
+ScaleLayout scale_layout(int width, int height, const Scale& scale) {
+    const auto extent = [](int source, int target) {
+        return target < 0 ? std::max(1, source / 2) : target ? std::min(source, target) : source;
+    };
+    const int w = extent(width, scale.width), h = extent(height, scale.height);
+    ScaleLayout layout{w, h, w, h, 0, 0, width, height};
+    if (!scale.width || !scale.height || (w == width && h == height)) return layout;
+    const double ratio = double(width) / height;
+    if (scale.fit == ScaleFit::Pad) {
+        layout.active_width = std::clamp(int(std::lround(h * ratio)), 1, w);
+        layout.active_height = std::clamp(int(std::lround(w / ratio)), 1, h);
+        layout.left = (w - layout.active_width) / 2;
+        layout.top = (h - layout.active_height) / 2;
+    } else if (scale.fit == ScaleFit::Crop) {
+        layout.source_width = std::clamp(int(std::lround(height * (double(w) / h))), w, width);
+        layout.source_height = std::clamp(int(std::lround(width * (double(h) / w))), h, height);
+        layout.left = (width - layout.source_width) / 2;
+        layout.top = (height - layout.source_height) / 2;
+    }
+    return layout;
+}
+
+double scale_kernel(DownscaleFilter filter, double x) {
+    x = std::abs(x);
+    if (filter == DownscaleFilter::Bicubic) {
+        if (x < 1) return (1.5 * x - 2.5) * x * x + 1;
+        return x < 2 ? ((-0.5 * x + 2.5) * x - 4) * x + 2 : 0;
+    }
+    if (filter == DownscaleFilter::Lanczos2) {
+        const auto sinc = [](double n) {
+            const double angle = n * 3.14159265358979323846;
+            return n == 0 ? 1.0 : std::sin(angle) / angle;
+        };
+        return x < 2 ? sinc(x) * sinc(x / 2) : 0;
+    }
+    if (x < 1) return ((13.0 / 11 * x - 453.0 / 209) * x - 3.0 / 209) * x + 1;
+    if (x < 2) {
+        x -= 1;
+        return ((-6.0 / 11 * x + 270.0 / 209) * x - 156.0 / 209) * x;
+    }
+    if (x < 3) {
+        x -= 2;
+        return ((1.0 / 11 * x - 45.0 / 209) * x + 26.0 / 209) * x;
+    }
+    return 0;
+}
+
+struct ScaleTap { int index, weight; };
+struct ScaleAxis {
+    int source{}, target{};
+    DownscaleFilter filter{};
+    std::vector<std::vector<ScaleTap>> coefficients;
+
+    void prepare(int input, int output, DownscaleFilter selected) {
+        if (source == input && target == output && filter == selected) return;
+        source = input;
+        target = output;
+        filter = selected;
+        coefficients.clear();
+        if (input == output) return;
+        coefficients.resize(output);
+        const double ratio = double(input) / output;
+        for (int i = 0; i < output; ++i) {
+            auto& taps = coefficients[i];
+            const double center = (i + 0.5) * ratio - 0.5;
+            if (selected == DownscaleFilter::Even || selected == DownscaleFilter::Odd) {
+                const int phase = ratio == 2 && selected == DownscaleFilter::Even ? 0 : 1;
+                taps.push_back({ratio == 2 ? 2 * i + phase :
+                                std::clamp(int(std::lround(center)), 0, input - 1), 4096});
+                continue;
+            }
+            const bool box = selected == DownscaleFilter::Box;
+            const double origo = i * ratio, end = (i + 1) * ratio;
+            const double support = (selected == DownscaleFilter::Spline36 ? 3 : 2) * ratio;
+            const int first = int(std::floor(box ? origo : center - support));
+            const int last = int(std::ceil(box ? end : center + support));
+            const auto weight = [&](int j) {
+                return box ? std::max(0.0, std::min(end, j + 1.0) - std::max(origo, double(j))) :
+                             scale_kernel(selected, (j - center) / ratio);
+            };
+            double total = 0;
+            for (int j = first; j < last; ++j) total += weight(j);
+            // Round the cumulative sum to keep the DC gain exactly one, even
+            // when a very large reduction uses hundreds of taps.
+            double sum = 0;
+            int rounded = 0;
+            for (int j = first; j < last; ++j) {
+                sum += weight(j);
+                const int next = int(std::lround(4096 * sum / total));
+                if (next != rounded) {
+                    const int index = std::clamp(j, 0, input - 1);
+                    if (!taps.empty() && taps.back().index == index) taps.back().weight += next - rounded;
+                    else taps.push_back({index, next - rounded});
+                }
+                rounded = next;
+            }
+        }
+    }
+};
+
+uint32_t scale_pixel(const uint32_t* input, size_t stride, const std::vector<ScaleTap>& taps) {
+    const auto zero = _mm_setzero_si128();
+    auto sum = _mm_set1_epi32(2048);
+    for (const auto& tap : taps) {
+        const auto value = _mm_cvtsi32_si128(int(input[tap.index * stride]));
+        const auto expanded = _mm_unpacklo_epi16(_mm_unpacklo_epi8(value, zero), zero);
+        sum = _mm_add_epi32(sum, _mm_madd_epi16(expanded, _mm_set1_epi32(uint16_t(tap.weight))));
+    }
+    const auto scaled = _mm_packs_epi32(_mm_srai_epi32(sum, 12), zero);
+    return uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(scaled, zero)));
+}
 } // namespace
 
 OutputInfo output_info(const VideoFormat& video, const AudioFormat& audio, const Processing& options,
@@ -280,7 +395,7 @@ OutputInfo output_info(const VideoFormat& video, const AudioFormat& audio, const
         if (single_field) {
             if (weave) info.fps /= 2.0;
         } else if (!weave) info.fps *= 2.0;
-        if (extraction(options) || downscale(options)) {
+        if (extraction(options)) {
             if (!half_height) info.height /= 2;
         } else if (half_height) info.height *= 2;
     }
@@ -307,16 +422,85 @@ void apply_output_size(OutputInfo& info, const std::string& dar, unsigned width,
     info.height = height;
 }
 
+void apply_scale_size(OutputInfo& info, const Processing& options, const std::string& dar) {
+    if (!options.scale.width && !options.scale.height) return;
+    const auto l = scale_layout(int(info.width), int(info.height), options.scale);
+    if (dar == "par") info.dar = float(l.width) / l.height;
+    else if (dar == "auto") {
+        info.dar *= (float(l.width) / l.height) / (float(l.active_width) / l.active_height);
+        info.dar *= (float(l.source_width) / l.source_height) / (float(info.width) / info.height);
+    }
+    info.width = unsigned(l.width);
+    info.height = unsigned(l.height);
+    if (options.scale.before_crop) {
+        info.max_width = info.width + 2 * crop_limit;
+        info.max_height = info.height + 2 * crop_limit;
+    }
+}
+
 struct Processor::Impl {
     struct FieldLuma {
         uint8_t preferred, previous_preferred, current, previous;
     };
     ComPtr<IWICImagingFactory> wic;
     std::deque<Field> history;
+    bool weave_pending{};
     std::vector<uint32_t> downscale_rows;
+    ScaleAxis horizontal, vertical;
+    std::vector<uint32_t> scaled_rows;
+
+    std::shared_ptr<Frame> scale_frame(const std::shared_ptr<Frame>& input, const Scale& scale) {
+        if (!scale.width && !scale.height) return input;
+        const auto l = scale_layout(int(input->width), int(input->height), scale);
+        if (unsigned(l.width) == input->width && unsigned(l.height) == input->height) return input;
+        auto output = make_frame(l.width, l.height, input->received, input->pts);
+        output->due = input->due;
+        output->before_scale_width = input->width;
+        output->before_scale_height = input->height;
+        const bool crop = scale.fit == ScaleFit::Crop;
+        const auto* source = input->pixels.data() + (crop ? size_t(l.top) * input->width + l.left : 0);
+        auto* dest = output->pixels.data() + (crop ? 0 : size_t(l.top) * l.width + l.left);
+        const auto row_at = [&](int y) { return source + size_t(y) * input->width; };
+        if (l.width == l.source_width && l.height == l.active_height &&
+            l.width == l.active_width && l.source_height == 2 * l.height) {
+            switch (scale.filter) {
+            case DownscaleFilter::Bicubic: filter_half_height(*output, bicubic_weights, row_at); return output;
+            case DownscaleFilter::Lanczos2: filter_half_height(*output, lanczos2_weights, row_at); return output;
+            case DownscaleFilter::Spline36: filter_half_height(*output, spline36_weights, row_at); return output;
+            default: break;
+            }
+        }
+        horizontal.prepare(l.source_width, l.active_width, scale.filter);
+        vertical.prepare(l.source_height, l.active_height, scale.filter);
+        size_t stride = input->width;
+        if (!horizontal.coefficients.empty()) {
+            const bool two_pass = !vertical.coefficients.empty();
+            if (two_pass) scaled_rows.resize(size_t(l.active_width) * l.source_height);
+            for (int y = 0; y < l.source_height; ++y) {
+                const auto* in = row_at(y);
+                auto* out = two_pass ? scaled_rows.data() + size_t(y) * l.active_width :
+                                       dest + size_t(y) * l.width;
+                for (int x = 0; x < l.active_width; ++x)
+                    out[x] = scale_pixel(in, 1, horizontal.coefficients[x]);
+            }
+            if (!two_pass) return output;
+            source = scaled_rows.data();
+            stride = l.active_width;
+        }
+        for (int y = 0; y < l.active_height; ++y) {
+            auto* out = dest + size_t(y) * l.width;
+            if (vertical.coefficients.empty())
+                std::copy_n(source + size_t(y) * stride, l.active_width, out);
+            else
+                for (int x = 0; x < l.active_width; ++x)
+                    out[x] = scale_pixel(source + x, stride, vertical.coefficients[y]);
+        }
+        return output;
+    }
     std::vector<FieldLuma> extraction_rows;
     Rect crop_candidate, crop_locked;
-    unsigned crop_count{}, crop_width{}, crop_height{};
+    unsigned crop_count{};
+    CropGeometry crop_geometry;
     uint64_t crop_revision{};
     Clock::time_point crop_deadline{};
     bool crop_pending{};
@@ -334,16 +518,25 @@ struct Processor::Impl {
         }
     }
 
-    void crop(std::vector<std::shared_ptr<Frame>>& frames, const Crop& options) {
-        if (frames.empty()) return;
-        const auto& first = *frames.front();
-        if (first.width != crop_width || first.height != crop_height) {
+    void prepare_crop(const Frame& first, int scan, int parity) {
+        const CropGeometry geometry{first.width, first.height, scan, parity};
+        if (!(geometry == crop_geometry)) {
             crop_locked = {};
             reset_crop_candidate();
-            crop_width = first.width;
-            crop_height = first.height;
+            crop_geometry = geometry;
         }
         expire_crop(first.received);
+    }
+
+    Rect crop_rect(const Frame& first, const Crop& options) const {
+        const Rect base = crop_locked.width ? crop_locked : Rect{0, 0, int(first.width), int(first.height)};
+        return adjust_edges(base, options);
+    }
+
+    void crop(std::vector<std::shared_ptr<Frame>>& frames, const Crop& options, int scan, int parity) {
+        if (frames.empty()) return;
+        const auto& first = *frames.front();
+        prepare_crop(first, scan, parity);
         if (crop_pending) {
             // A paired sample must agree at both field times. Keep their outer edges.
             auto observed = detect_crop(first);
@@ -369,8 +562,7 @@ struct Processor::Impl {
                 }
             }
         }
-        const Rect base = crop_locked.width ? crop_locked : Rect{0, 0, int(first.width), int(first.height)};
-        const auto rect = adjust_edges(base, options);
+        const auto rect = crop_rect(first, options);
         for (auto& frame : frames) frame = crop_frame(frame, rect);
     }
 
@@ -412,34 +604,89 @@ struct Processor::Impl {
         const int matrix = options.matrix ? options.matrix : format.matrix;
         const bool hd = matrix ? matrix == 709 : format.height > 576;
         const bool full = range ? range == 2 : rgb_input;
-        for (unsigned y = 0; y < height; ++y) {
-            auto line = sample.data.data() + size_t(pitch) * (format.bottom_up ? height - 1 - y : y);
-            auto out = frame->pixels.data() + size_t(y) * format.width;
-            if (rgb_input) {
+        const auto& color = options.color;
+        const int black = (full ? 0 : 16) + color.black;
+        const int white = (full ? 255 : 235) + color.white - 255;
+        const int span = std::max(1, white - black);
+        const bool levels = color.black || color.white != 255;
+        const bool tint = color.hue || color.saturation != 100;
+        const double angle = color.hue * (3.14159265358979323846 / 180);
+        const int cosine = tint ? int(std::lround(std::cos(angle) * color.saturation * 256 / 100)) : 256;
+        const int sine = tint ? int(std::lround(std::sin(angle) * color.saturation * 256 / 100)) : 0;
+        const auto adjust_luma = [&](int value) {
+            if (!levels) return value;
+            return (full ? 0 : 16) + ((value - black) * (full ? 255 : 219) + span / 2) / span;
+        };
+        const auto row_at = [&](unsigned y) {
+            return sample.data.data() + size_t(pitch) * (format.bottom_up ? height - 1 - y : y);
+        };
+        if (rgb_input) {
+            for (unsigned y = 0; y < height; ++y) {
+                auto line = row_at(y);
+                auto out = frame->pixels.data() + size_t(y) * format.width;
                 const unsigned step = format.pixel == Pixel::Bgr24 ? 3 : 4;
                 auto expand = [full](int value) { return full ? value : ((value - 16) * 298 + 128) >> 8; };
                 for (unsigned x = 0; x < format.width; ++x, line += step)
                     out[x] = rgb(expand(line[2]), expand(line[1]), expand(line[0]));
-            } else if (format.pixel == Pixel::Nv12) {
-                auto uv = sample.data.data() + size_t(pitch) * (height + y / 2);
-                for (unsigned x = 0; x < format.width; x += 2) {
-                    out[x] = yuv(line[x], uv[x], uv[x + 1], hd, full);
-                    out[x + 1] = yuv(line[x + 1], uv[x], uv[x + 1], hd, full);
+            }
+            return frame;
+        }
+        const auto convert_yuv = [&](auto correct) {
+            const auto convert_pair = [&](uint32_t* out, int first, int second, int u, int v) {
+                if constexpr (decltype(correct)::value) {
+                    if (tint) {
+                        u -= 128;
+                        v -= 128;
+                        const int rotated = (cosine * u - sine * v + 128) >> 8;
+                        v = 128 + ((sine * u + cosine * v + 128) >> 8);
+                        u = 128 + rotated;
+                    }
+                    first = adjust_luma(first);
+                    second = adjust_luma(second);
                 }
-            } else {
-                const bool uyvy = format.pixel == Pixel::Uyvy;
-                for (unsigned x = 0; x < format.width; x += 2, line += 4) {
-                    const int u = line[uyvy ? 0 : 1], v = line[uyvy ? 2 : 3];
-                    out[x] = yuv(line[uyvy ? 1 : 0], u, v, hd, full);
-                    out[x + 1] = yuv(line[uyvy ? 3 : 2], u, v, hd, full);
+                out[0] = yuv(first, u, v, hd, full);
+                out[1] = yuv(second, u, v, hd, full);
+            };
+            const bool uyvy = format.pixel == Pixel::Uyvy;
+            const int u_index = uyvy ? 0 : 1, v_index = uyvy ? 2 : 3;
+            for (unsigned y = 0; y < height; ++y) {
+                const auto* line = row_at(y);
+                auto* out = frame->pixels.data() + size_t(y) * format.width;
+                if (format.pixel == Pixel::Nv12) {
+                    const auto* uv = sample.data.data() + size_t(pitch) * (height + y / 2);
+                    for (unsigned x = 0; x < format.width; x += 2)
+                        convert_pair(out + x, line[x], line[x + 1], uv[x], uv[x + 1]);
+                } else {
+                    for (unsigned x = 0; x < format.width; x += 2) {
+                        const auto* packed = line + size_t(x) * 2;
+                        int u = packed[u_index], v = packed[v_index];
+                        if constexpr (decltype(correct)::value) {
+                            if (color.chroma_half_px) {
+                                // Positive shifts color right by reading earlier 4:2:2 samples.
+                                const int position = std::clamp(int(x) * 2 - color.chroma_half_px,
+                                                                0, int(format.width - 2) * 2);
+                                const auto* a = line + (position & ~3);
+                                const int fraction = position & 3;
+                                const auto* b = fraction ? a + 4 : a;
+                                u = ((4 - fraction) * a[u_index] + fraction * b[u_index] + 2) / 4;
+                                v = ((4 - fraction) * a[v_index] + fraction * b[v_index] + 2) / 4;
+                            }
+                        }
+                        convert_pair(out + x, packed[uyvy ? 1 : 0], packed[uyvy ? 3 : 2], u, v);
+                    }
                 }
             }
-        }
+        };
+        if (levels || tint || (format.pixel != Pixel::Nv12 && color.chroma_half_px))
+            convert_yuv(std::true_type{});
+        else
+            convert_yuv(std::false_type{});
         return frame;
     }
 
-    void lock_extracted_edges(Frame& output, const Frame& current, const Frame& preferred,
-                              const Frame& previous, const Frame& previous_preferred) {
+    void lock_field_edges(Frame& output, const Frame& current, const Frame& preferred,
+                          const Frame& previous, const Frame& previous_preferred,
+                          int output_parity = -1, bool blend = false) {
         constexpr int min_contrast = 32;
         constexpr int cache_size = 4;
         const int width = int(current.width), height = int(current.height);
@@ -492,8 +739,10 @@ struct Processor::Impl {
                 // Use the preferred field for both edge positions, including the
                 // neighboring row where the other field could leave a displaced stroke.
                 for (int row = y - 1 + std::min(shift, 0); row <= y + std::max(shift, 0); ++row) {
-                    const auto p = size_t(row) * width + x;
-                    output.pixels[p] = preferred.pixels[p];
+                    const auto input = size_t(row) * width + x;
+                    const auto dest = output_parity < 0 ? input : size_t(2 * row + output_parity) * width + x;
+                    output.pixels[dest] = blend ? average(current.pixels[input], preferred.pixels[input]) :
+                                                  preferred.pixels[input];
                 }
             }
         }
@@ -501,12 +750,19 @@ struct Processor::Impl {
 
     std::shared_ptr<Frame> reconstruct(Field field, const Processing& options, int preferred_parity,
                                        const Field* next_in_pair) {
-        if (!history.empty() && history.front().parity == field.parity) history.clear();
+        if (!history.empty() && history.front().parity == field.parity) {
+            history.clear();
+            weave_pending = false;
+        }
         history.push_front(field);
         if (history.size() > 4) history.pop_back();
         auto& current = *field.frame;
         const bool extract = extraction(options);
         const bool weave = options.method == "weave";
+        const bool yadif = options.method == "yadif2x";
+        auto flicker = options.flicker;
+        if (flicker == FlickerReduction::Default)
+            flicker = extract || options.method == "bob" ? FlickerReduction::Adaptive : FlickerReduction::Off;
         const auto compatible = [&](size_t i) {
             return history.size() > i && history[i].frame->width == current.width &&
                    history[i].frame->height == current.height;
@@ -522,7 +778,7 @@ struct Processor::Impl {
                 std::abs(luma(opposite[pixel]) - luma(previous_opposite[pixel])) < 28;
         };
         if (extract) {
-            if (!options.reduce_flicker || !use_history || field.parity == preferred_parity)
+            if (flicker == FlickerReduction::Off || !use_history || field.parity == preferred_parity)
                 return field.frame;
             // Work on a separate frame so future motion checks use the original fields.
             auto result = make_frame(current.width, current.height, current.received, current.pts);
@@ -531,16 +787,21 @@ struct Processor::Impl {
                 result->pixels[pixel] = stationary(pixel, pixel)
                     ? opposite[pixel] : current.pixels[pixel];
             }
-            if (options.extraction_edge_lock)
-                lock_extracted_edges(*result, current, *history[1].frame, *history[2].frame, *history[3].frame);
+            if (flicker == FlickerReduction::EdgeLock)
+                lock_field_edges(*result, current, *history[1].frame, *history[2].frame, *history[3].frame);
             return result;
         }
-        if (weave && !paired) return {};
-        const bool reduce_height = downscale(options);
-        const bool yadif = options.method == "yadif2x" || reduce_height;
+        if (weave) {
+            if (!weave_pending || !paired) {
+                weave_pending = true;
+                return {};
+            }
+            weave_pending = false;
+        }
         const bool use_yadif = yadif && paired && compatible(2) && (next_in_pair || compatible(3));
-        const bool use_static_weave = !yadif && use_history && (options.method == "mad" || options.reduce_flicker);
-        const bool stabilize_downscale = reduce_height && options.downscale_reduce_flicker && use_history;
+        const bool adaptive = flicker == FlickerReduction::Adaptive && use_history;
+        const bool lock_edges = flicker == FlickerReduction::EdgeLock && use_history;
+        const bool use_static_weave = !yadif && use_history && (options.method == "mad" || adaptive);
         const auto render_missing = [&](uint32_t* out, unsigned y) {
             const auto here = size_t(y / 2) * current.width;
             if (weave) {
@@ -552,33 +813,72 @@ struct Processor::Impl {
                 const auto& older = next_in_pair ? history[1] : history[3];
                 const auto& newer = next_in_pair ? *next_in_pair : history[1];
                 yadif_line(out, field, history[2], older, newer, int(y));
-                if (stabilize_downscale) {
+                if (adaptive) {
                     for (unsigned x = 0; x < current.width; ++x) {
-                        if (stationary(here + x, here + x))
+                        const auto pixel = here + x;
+                        if (stationary(pixel, pixel) &&
+                            std::abs(luma(newer.frame->pixels[pixel]) - luma(older.frame->pixels[pixel])) < 16)
                             out[x] = newer.frame->pixels[here + x];
                     }
                 }
-                return;
+            } else {
+                const auto neighbor_row = (y & 1) ? std::min(y / 2 + 1, current.height - 1) :
+                                           (y >= 2 ? y / 2 - 1 : 0);
+                const auto neighbor = size_t(neighbor_row) * current.width;
+                for (unsigned x = 0; x < current.width; ++x) {
+                    const auto bob = average(current.pixels[here + x], current.pixels[neighbor + x]);
+                    const auto pixel = here + x;
+                    // Adaptive can keep a stable pixel even when motion
+                    // reaches the adjacent line used for interpolation.
+                    const bool static_pixel = use_static_weave &&
+                        (stationary(pixel, neighbor + x) ||
+                         (adaptive && stationary(pixel, pixel)));
+                    out[x] = static_pixel ? history[1].frame->pixels[pixel] : bob;
+                }
             }
-            const auto neighbor_row = (y & 1) ? std::min(y / 2 + 1, current.height - 1) :
-                                       (y >= 2 ? y / 2 - 1 : 0);
-            const auto neighbor = size_t(neighbor_row) * current.width;
-            for (unsigned x = 0; x < current.width; ++x) {
-                auto bob = average(current.pixels[here + x], current.pixels[neighbor + x]);
-                if (use_static_weave && stationary(here + x, neighbor + x))
-                    bob = history[1].frame->pixels[here + x];
-                out[x] = bob;
+            if (lock_edges) {
+                const auto& older = next_in_pair ? history[1] : history[3];
+                const auto& newer = next_in_pair ? *next_in_pair : history[1];
+                const int upper_row = int(y / 2) - (field.parity ? 1 : 0);
+                if (upper_row < 0 || unsigned(upper_row + 1) >= current.height) return;
+                const size_t upper = size_t(upper_row) * current.width;
+                const size_t lower = upper + current.width;
+                const auto still = [](uint32_t a, uint32_t b) {
+                    return std::abs(int(a & 255) - int(b & 255)) <= 8 &&
+                        std::abs(int((a >> 8) & 255) - int((b >> 8) & 255)) <= 8 &&
+                        std::abs(int((a >> 16) & 255) - int((b >> 16) & 255)) <= 8;
+                };
+                for (unsigned x = 0; x < current.width; ++x) {
+                    const auto a = current.pixels[upper + x], b = current.pixels[lower + x];
+                    if (std::abs(luma(a) - luma(b)) < 32) continue;
+                    const auto captured = newer.frame->pixels[here + x];
+                    if ((still(captured, a) || still(captured, b)) &&
+                        still(a, history[2].frame->pixels[upper + x]) &&
+                        still(b, history[2].frame->pixels[lower + x]) &&
+                        still(captured, older.frame->pixels[here + x]) &&
+                        still(captured, history[3].frame->pixels[here + x]))
+                        out[x] = captured;
+                }
             }
         };
-        if (reduce_height) {
-            const auto filter = options.downscale_filter;
+        // The independent scaler can read reconstructed rows directly for a
+        // vertical half-size pass when no earlier crop or Weave post-pass is needed.
+        const bool fused_half = !weave && options.scale.before_crop && !options.scale.width &&
+            (options.scale.height == -1 || options.scale.height == int(current.height));
+        if (fused_half) {
+            const auto filter = options.scale.filter;
             const bool nearest = filter == DownscaleFilter::Even || filter == DownscaleFilter::Odd;
             const int phase = filter == DownscaleFilter::Odd ? 1 : 0;
-            if (nearest && phase == field.parity) return field.frame;
             auto output = make_frame(current.width, current.height, current.received, current.pts);
+            output->before_scale_width = current.width;
+            output->before_scale_height = current.height * 2;
             if (nearest) {
-                for (unsigned y = 0; y < output->height; ++y)
-                    render_missing(output->pixels.data() + size_t(y) * output->width, 2 * y + phase);
+                for (unsigned y = 0; y < output->height; ++y) {
+                    auto* row = output->pixels.data() + size_t(y) * output->width;
+                    if (phase == field.parity)
+                        std::copy_n(current.pixels.data() + size_t(y) * output->width, output->width, row);
+                    else render_missing(row, 2 * y + phase);
+                }
                 return output;
             }
 
@@ -625,7 +925,15 @@ struct Processor::Impl {
             else
                 render_missing(out, y);
         }
-        if (weave) history.clear();
+        if (weave && (adaptive || lock_edges)) {
+            // Weave already contains both captured parities. Adjust the
+            // displaced edge on the nonpreferred parity of the woven image.
+            const size_t other = field.parity == preferred_parity ? 1 : 0;
+            const size_t preferred = 1 - other;
+            lock_field_edges(*result, *history[other].frame, *history[preferred].frame,
+                *history[other + 2].frame, *history[preferred + 2].frame, 1 - preferred_parity, adaptive);
+        }
+        if (weave && flicker == FlickerReduction::Off) history.clear();
         return result;
     }
 };
@@ -634,8 +942,10 @@ Processor::Processor() : impl_(std::make_unique<Impl>()) {}
 Processor::~Processor() = default;
 void Processor::reset(bool reset_viewport) {
     impl_->history.clear();
+    impl_->weave_pending = false;
     impl_->reset_crop_candidate();
     if (reset_viewport) {
+        impl_->crop_geometry = {};
         impl_->crop_locked = {};
         impl_->crop_pending = false;
         impl_->crop_result = CropResult::None;
@@ -645,6 +955,7 @@ void Processor::reset(bool reset_viewport) {
 void Processor::configure_crop(const Crop& options, Clock::time_point now) {
     if (options.revision == impl_->crop_revision) return;
     impl_->crop_revision = options.revision;
+    if (options.action == CropAction::Save || options.action == CropAction::Restore) return;
     impl_->reset_crop_candidate();
     impl_->crop_result = CropResult::None;
     impl_->crop_pending = options.action == CropAction::Detect;
@@ -658,6 +969,35 @@ void Processor::configure_crop(const Crop& options, Clock::time_point now) {
 CropResult Processor::take_crop_result(Clock::time_point now) {
     impl_->expire_crop(now);
     return std::exchange(impl_->crop_result, CropResult::None);
+}
+
+bool CropViewport::valid(const CropGeometry& geometry) const {
+    const auto width = int64_t(geometry.width) - left - right;
+    const auto height = int64_t(geometry.height) - top - bottom;
+    return std::min({left, top, right, bottom}) >= 0 &&
+        std::max({left, top, right, bottom}) <= crop_limit &&
+        (left || top || right || bottom) && width > 0 && height > 0 &&
+        width >= geometry.width / 4 && height >= geometry.height / 4;
+}
+
+CropGeometry Processor::crop_geometry() const { return impl_->crop_geometry; }
+
+std::optional<CropViewport> Processor::locked_crop() const {
+    const auto& rect = impl_->crop_locked;
+    const auto& geometry = impl_->crop_geometry;
+    if (!rect.width || impl_->crop_pending) return std::nullopt;
+    return CropViewport{rect.x, rect.y, int(geometry.width) - rect.x - rect.width,
+                        int(geometry.height) - rect.y - rect.height};
+}
+
+bool Processor::restore_crop(const CropViewport& viewport) {
+    const auto& geometry = impl_->crop_geometry;
+    if (!viewport.valid(geometry)) return false;
+    impl_->crop_locked = {viewport.left, viewport.top, int(geometry.width) - viewport.left - viewport.right,
+                         int(geometry.height) - viewport.top - viewport.bottom};
+    impl_->reset_crop_candidate();
+    impl_->crop_pending = false;
+    return true;
 }
 
 std::vector<std::shared_ptr<Frame>> Processor::video(const VideoFormat& format, const Sample& sample,
@@ -677,8 +1017,10 @@ std::vector<std::shared_ptr<Frame>> Processor::video(const VideoFormat& format, 
     if (!full || (use_fields && !half_height && !short_buffer && full->height < 2)) return {};
     if (sample.discontinuity) reset();
     if (!use_fields) {
-        std::vector<std::shared_ptr<Frame>> frames{full};
-        impl_->crop(frames, options.crop);
+        std::vector<std::shared_ptr<Frame>> frames{
+            options.scale.before_crop ? impl_->scale_frame(full, options.scale) : full};
+        impl_->crop(frames, options.crop, 0, -1);
+        if (!options.scale.before_crop) frames[0] = impl_->scale_frame(frames[0], options.scale);
         return frames;
     }
     const int preferred_parity = processing.order == "bff" ? 1 : processing.order == "tff" ? 0 :
@@ -691,6 +1033,7 @@ std::vector<std::shared_ptr<Frame>> Processor::video(const VideoFormat& format, 
     std::vector<std::shared_ptr<Frame>> frames;
     std::array<Field, 2> fields;
     const int field_count = single_field ? 1 : 2;
+    const int crop_scan = single_field ? 2 : 1;
     for (int i = 0; i < field_count; ++i) {
         int parity = first ^ i;
         auto field = full;
@@ -703,23 +1046,37 @@ std::vector<std::shared_ptr<Frame>> Processor::video(const VideoFormat& format, 
         if (i && field->pts >= 0) field->pts += int64_t(half_period * 10000000.0);
         fields[i] = {std::move(field), parity};
     }
-    const auto& crop = options.crop;
     // Weave can skip the first field, and auto crop compares both outputs.
     const bool publish_early = first_ready && field_count == 2 &&
         (extraction(processing) || processing.method != "weave") &&
-        !impl_->crop_pending && !impl_->crop_locked.width &&
-        !crop.top && !crop.left && !crop.right && !crop.bottom;
+        !impl_->crop_pending;
+    Rect early_crop{};
     for (int i = 0; i < field_count; ++i) {
         auto output = impl_->reconstruct(fields[i], processing, preferred_parity,
                                          !i && field_count == 2 ? &fields[1] : nullptr);
         if (!output) continue;
+        if (options.scale.before_crop && !output->before_scale_height)
+            output = impl_->scale_frame(output, options.scale);
         if (i && !extraction(processing) && processing.method == "weave")
             output->pts = sample.start;
         else output->due += period * i;
-        if (publish_early && i == 0) first_ready(output);
+        if (publish_early) {
+            if (i == 0) {
+                impl_->prepare_crop(*output, crop_scan, preferred_parity);
+                early_crop = impl_->crop_rect(*output, options.crop);
+            }
+            output = crop_frame(output, early_crop);
+            if (!options.scale.before_crop)
+                output = impl_->scale_frame(output, options.scale);
+            if (i == 0) first_ready(output);
+        }
         frames.push_back(std::move(output));
     }
-    impl_->crop(frames, options.crop);
+    if (!publish_early) {
+        impl_->crop(frames, options.crop, crop_scan, preferred_parity);
+        if (!options.scale.before_crop)
+            for (auto& frame : frames) frame = impl_->scale_frame(frame, options.scale);
+    }
     return frames;
 }
 
